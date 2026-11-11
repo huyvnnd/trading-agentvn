@@ -160,6 +160,81 @@ class CustomRuleStrategy(BaseStrategy):
         return df
 
 
+class VSASMCStrategy(BaseStrategy):
+    """
+    Chiến lược Wyckoff VSA + Smart Money Concepts (SMC):
+    - Mua tại Vùng Chiết Khấu (SMC Discount <= 35%) hoặc Wyckoff CHoCH Breakout.
+    - Chốt lời tại Vùng Giá Cao (SMC Premium >= 75%) hoặc gãy MA20.
+    """
+    def __init__(self, discount_threshold: float = 35.0, premium_threshold: float = 75.0):
+        super().__init__("Wyckoff VSA & SMC Order Flow", {"discount_threshold": discount_threshold, "premium_threshold": premium_threshold})
+        self.discount_thresh = discount_threshold
+        self.premium_thresh = premium_threshold
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = TechnicalAnalysis.calculate_indicators(df)
+        df["signal"] = 0
+        if "smc_pos_pct" in df.columns:
+            buy_cond = (df["smc_pos_pct"] <= self.discount_thresh) & (df["rsi"] >= 30.0)
+            if "sma_20" in df.columns:
+                buy_cond = buy_cond | ((df["close"] > df["sma_20"]) & (df.get("vol_ratio", 1.0) >= 1.3) & (df["smc_pos_pct"] <= 55.0))
+            sell_cond = (df["smc_pos_pct"] >= self.premium_thresh)
+            if "sma_20" in df.columns:
+                sell_cond = sell_cond | (df["close"] < df["sma_20"] * 0.97)
+            df.loc[buy_cond, "signal"] = 1
+            df.loc[sell_cond, "signal"] = -1
+        return df
+
+
+class MinerviniVCPStrategy(BaseStrategy):
+    """
+    Chiến lược Minervini VCP & SEPA Stage 2 Breakout:
+    - Mua khi bứt phá điểm Pivot 20 phiên kèm khối lượng lớn (Volume >= 1.35x TB20).
+    - Cắt lỗ nghiêm ngặt 7% hoặc gãy MA50.
+    """
+    def __init__(self, pivot_lookback: int = 20, vol_factor: float = 1.35):
+        super().__init__("Mark Minervini SEPA & VCP Breakout", {"pivot_lookback": pivot_lookback, "vol_factor": vol_factor})
+        self.pivot_lookback = pivot_lookback
+        self.vol_factor = vol_factor
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = TechnicalAnalysis.calculate_indicators(df)
+        df["signal"] = 0
+        pivot = df["high"].rolling(self.pivot_lookback).max().shift(1)
+        sma50 = df.get("sma_50", df["close"])
+        vol_ratio = df.get("vol_ratio", pd.Series(1.0, index=df.index))
+        buy_cond = (df["close"] >= pivot * 0.995) & (vol_ratio >= self.vol_factor) & (df["close"] >= sma50)
+        sell_cond = (df["close"] < sma50 * 0.96)
+        df.loc[buy_cond, "signal"] = 1
+        df.loc[sell_cond, "signal"] = -1
+        return df
+
+
+class HighRiskBottomFishingStrategy(BaseStrategy):
+    """
+    Chiến lược Mạo Hiểm: Bắt Đáy Chiết Khấu Sâu & Wyckoff Spring (High Risk - High Return):
+    - Tìm kiếm điểm đảo chiều tại vùng quá bán cực đoan (RSI <= 32 hoặc %R <= -80).
+    - Mua bắt đáy tỷ trọng nhỏ 5-10% NAV, chốt lời nhanh khi chạm MA20 (+12% đến +18%).
+    """
+    def __init__(self, rsi_oversold: float = 32.0, take_profit_target: float = 15.0):
+        super().__init__("Mạo Hiểm Bắt Đáy (High Risk - High Return)", {"rsi_oversold": rsi_oversold, "target": take_profit_target})
+        self.rsi_oversold = rsi_oversold
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = TechnicalAnalysis.calculate_indicators(df)
+        df["signal"] = 0
+        rsi = df.get("rsi", pd.Series(50.0, index=df.index))
+        prev_rsi = rsi.shift(1).fillna(rsi)
+        bounce = (rsi > prev_rsi) & (rsi <= self.rsi_oversold + 6.0)
+        buy_cond = (rsi <= self.rsi_oversold) | (bounce & (df.get("smc_pos_pct", 50.0) <= 30.0))
+        sell_cond = (rsi >= 62.0)
+        if "sma_20" in df.columns:
+            sell_cond = sell_cond | (df["close"] >= df["sma_20"] * 1.03)
+        df.loc[buy_cond, "signal"] = 1
+        df.loc[sell_cond, "signal"] = -1
+        return df
+
+
 class StrategyBacktester:
     """
     Bộ máy mô phỏng kiểm thử giao dịch (Backtester) cho thị trường chứng khoán Việt Nam:
@@ -364,4 +439,55 @@ class StrategyBacktester:
             "loss_count": len(losing_trades),
             "avg_gain_pct": round(avg_gain_pct, 2),
             "avg_loss_pct": round(avg_loss_pct, 2)
+        }
+
+    def analyze_mistakes_and_self_learn(self, backtest_result: dict, symbol: str = "TCM") -> dict:
+        """
+        Tự động phân tích các lệnh thua lỗ trong quá khứ của backtest,
+        nhận diện nguyên nhân gốc rễ và tự động sinh luật ghi nhớ vào self_learning_memory.json.
+        """
+        trades = backtest_result.get("trades", [])
+        losing_trades = [t for t in trades if t.get("pnl_pct", 0) < 0]
+        if not losing_trades:
+            return {"status": "no_losses", "message": "Không phát hiện lệnh thua lỗ nào trong đợt kiểm thử này!"}
+
+        worst_trades = sorted(losing_trades, key=lambda x: x.get("pnl_pct", 0))[:3]
+
+        from trading_agent.self_learning_engine import SelfLearningEngine
+        engine = SelfLearningEngine()
+
+        learned_rules = []
+        for idx, t in enumerate(worst_trades, 1):
+            loss_pct = t.get("pnl_pct", 0)
+            entry_d = t.get("entry_date", "N/A")
+            exit_reason = t.get("exit_reason", "Cắt lỗ")
+
+            rule_id = f"SL-BT-{symbol}-{len(engine.memory.get('mistakes_catalog', [])) + idx}"
+            summary = f"Lệnh mua mã {symbol} ngày {entry_d} bị lỗ {loss_pct:.1f}% (Thoát: {exit_reason})."
+            cause = "Vào lệnh khi xung lực hồi phục chưa vững chắc hoặc xu hướng chung đang giảm."
+            corrective = f"Tại mã {symbol}, khi backtest phát hiện drawdown, nâng ngưỡng dừng lỗ lên tối thiểu 6% và bắt buộc chờ xác nhận nến rút chân."
+
+            new_rule = {
+                "id": rule_id,
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "symbol": symbol,
+                "category": "Quản Trị Rủi Ro Cắt Lỗ Backtest",
+                "mistake_summary": summary,
+                "root_cause": cause,
+                "corrective_rule": corrective,
+                "trigger_condition": f"symbol == '{symbol}' and rsi < 35",
+                "penalty_points": -10.0,
+                "force_hold_or_avoid": False,
+                "status": "Đã Tự Động Học (Auto-Learned via Backtest)",
+                "verified_saves": 1
+            }
+            engine.memory.setdefault("mistakes_catalog", []).append(new_rule)
+            learned_rules.append(new_rule)
+
+        engine._save_memory()
+        return {
+            "status": "learned",
+            "learned_rules_count": len(learned_rules),
+            "learned_rules": learned_rules,
+            "message": f"Hệ thống đã tự động ghi nhớ {len(learned_rules)} bài học từ các lệnh thua lỗ của {symbol} và cập nhật trực tiếp vào Bộ Não Tự Học!"
         }

@@ -47,7 +47,8 @@ from trading_agent.self_learning_engine import SelfLearningEngine
 from trading_agent.strategy_engine import (
     SMACrossoverStrategy, RSIStrategy, MACDStrategy,
     BollingerBandsStrategy, BreakoutVolumeStrategy,
-    CustomRuleStrategy, StrategyBacktester
+    CustomRuleStrategy, StrategyBacktester,
+    VSASMCStrategy, MinerviniVCPStrategy, HighRiskBottomFishingStrategy
 )
 import socket
 
@@ -151,7 +152,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-CACHE_SCHEMA_VERSION = "v14_near_peak_resistance_and_web_standalone"
+CACHE_SCHEMA_VERSION = "v15_position_doctor_and_multimode_screener"
 
 
 @st.cache_resource
@@ -217,6 +218,16 @@ def cached_vsa_universe_scan(schema_ver: str = CACHE_SCHEMA_VERSION) -> tuple:
 
 
 @st.cache_data(ttl=600, show_spinner=False)
+def cached_high_risk_bottom_scan(schema_ver: str = CACHE_SCHEMA_VERSION) -> pd.DataFrame:
+    return vsa_screener.scan_high_risk_bottom_fishing_universe()
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def cached_speculative_momentum_scan(schema_ver: str = CACHE_SCHEMA_VERSION) -> pd.DataFrame:
+    return vsa_screener.scan_speculative_momentum_universe()
+
+
+@st.cache_data(ttl=600, show_spinner=False)
 def cached_screener_scan(criteria: str, schema_ver: str = CACHE_SCHEMA_VERSION) -> pd.DataFrame:
     if criteria == "vsa_smc":
         df_b, _, _ = cached_vsa_universe_scan(schema_ver)
@@ -227,6 +238,10 @@ def cached_screener_scan(criteria: str, schema_ver: str = CACHE_SCHEMA_VERSION) 
     elif criteria == "avoid_stage4":
         _, _, df_a = cached_vsa_universe_scan(schema_ver)
         return df_a
+    elif criteria == "high_risk_bottom_fishing":
+        return cached_high_risk_bottom_scan(schema_ver)
+    elif criteria == "speculative_momentum":
+        return cached_speculative_momentum_scan(schema_ver)
     return screener.scan_symbols(criteria=criteria)
 
 
@@ -292,6 +307,8 @@ def _sync_dataframe_row_clicks():
         ("dash_buy_df_select", "_df_buy_view_syms"),
         ("dash_wl_df_select", "_df_wl_view_syms"),
         ("dash_av_df_select", "_df_av_view_syms"),
+        ("dash_btm_df_select", "_df_btm_view_syms"),
+        ("dash_mom_df_select", "_df_mom_view_syms"),
         (f"screener_interactive_df_{cur_filter}", "_df_sc_view_syms"),
     ]
     for df_key, syms_key in table_mappings:
@@ -450,118 +467,204 @@ with tab_dashboard:
     st.markdown('<div class="main-title">🎯 Trung Tâm Chỉ Huy & Khuyến Nghị Hành Động Hôm Nay</div>', unsafe_allow_html=True)
     st.markdown('<div class="sub-title">Cơ chế phản biện 3 nhóm định chế: Top Cổ phiếu Stage 2 Phê duyệt Giải ngân • Danh mục Tích lũy Stage 1 Theo dõi quan sát (NKG, TPB, VJC) • Cổ phiếu Downtrend Stage 4 Bắt buộc tránh xa. Click trực tiếp vào dòng cổ phiếu bất kỳ để chọn mã & mở Biểu đồ Kỹ thuật bên dưới!</div>', unsafe_allow_html=True)
 
-    df_buy_dash, df_watchlist_dash, df_avoid_dash = cached_vsa_universe_scan()
+    dash_mode = st.radio(
+        "⚡ Chọn Phân Hệ Sàng Lọc & Khuyến Nghị Hành Động:",
+        [
+            "💎 Chuẩn Tổ Chức (Stage 2 Uptrend & SEPA ≥ 5/8)",
+            "🎣 Mạo Hiểm Bắt Đáy Chiết Khấu Sâu (SMC Discount ≤ 35% & RSI < 42)",
+            "⚡ Đầu Cơ Dòng Tiền Nóng Bứt Phá (Vol ≥ 1.35x TB20 & MCDX Hot Money)"
+        ],
+        horizontal=True,
+        key="dash_screener_mode"
+    )
 
-    col_buy_panel, col_wl_panel = st.columns(2)
+    if dash_mode == "💎 Chuẩn Tổ Chức (Stage 2 Uptrend & SEPA ≥ 5/8)":
+        df_buy_dash, df_watchlist_dash, df_avoid_dash = cached_vsa_universe_scan()
 
-    with col_buy_panel:
+        col_buy_panel, col_wl_panel = st.columns(2)
+
+        with col_buy_panel:
+            st.markdown("""
+            <div class="buy-box">
+                <h4 style="margin:0; color:#1b5e20;">💎 TOP CỔ PHIẾU CHUẨN ĐIỂM MUA TỔ CHỨC (STAGE 2 UPTREND & SEPA ≥ 5/8)</h4>
+                <p style="margin:4px 0 0 0; font-size:0.9rem; color:#2e7d32;">👆 Đạt đủ chuẩn Stan Weinstein Giai đoạn 2 + Minervini SEPA/VCP và được Hội đồng CIO phê duyệt giải ngân.</p>
+            </div>
+            """, unsafe_allow_html=True)
+            if not df_buy_dash.empty:
+                display_buy_cols = ["Mã CP", "Ngành", "Giá (VNĐ)", "Điểm Smart Money", "Giai Đoạn", "RS Rating", "SEPA", "Giá Vốn POC", "Vùng Mua An Toàn", "Cắt Lỗ Cấu Trúc"]
+                avail_buy_cols = [c for c in display_buy_cols if c in df_buy_dash.columns]
+                df_buy_view = df_buy_dash[avail_buy_cols].head(10).reset_index(drop=True)
+                st.session_state["_df_buy_view_syms"] = df_buy_view["Mã CP"].tolist()
+                st.dataframe(
+                    df_buy_view,
+                    width="stretch",
+                    height=280,
+                    hide_index=True,
+                    on_select="rerun",
+                    selection_mode="single-row",
+                    key="dash_buy_df_select"
+                )
+
+                st.caption("👉 Hoặc bấm nhanh vào mã mua chuẩn bên dưới:")
+                btn_cols = st.columns(min(6, len(df_buy_dash)))
+                for idx_b, (_, r_b) in enumerate(df_buy_dash.head(6).iterrows()):
+                    sym_b = r_b["Mã CP"]
+                    btn_cols[idx_b].button(
+                        f"✅ {sym_b}" if sym_b == selected_symbol else f"💎 {sym_b}",
+                        key=f"dash_buy_{sym_b}",
+                        type="primary" if sym_b == selected_symbol else "secondary",
+                        width="stretch",
+                        on_click=set_selected_symbol,
+                        args=(sym_b,),
+                    )
+            else:
+                st.warning("🛡️ **NGUYÊN TẮC BẢO VỆ VỐN TUYỆT ĐỐI:** Thị trường đang trong giai đoạn điều chỉnh/rủi ro cao. Hiện tại 0 mã đạt trọn vẹn tiêu chuẩn Giải ngân Stage 2 của Hội đồng CIO. Khuyến nghị ưu tiên nắm giữ 100% tiền mặt phòng thủ, chỉ quan sát danh mục Watchlist.")
+
+        with col_wl_panel:
+            st.markdown("""
+            <div class="watchlist-box">
+                <h4 style="margin:0; color:#e65100;">🟡 DANH MỤC THEO DÕI QUAN SÁT (STAGE 1 TÍCH LŨY / CHỜ BỨT PHÁ PIVOT)</h4>
+                <p style="margin:4px 0 0 0; font-size:0.9rem; color:#ef6c00;">👆 Đang tích lũy nền giá Giai đoạn 1 quanh POC (VD: NKG, TPB, VJC, BSR, HDB). Tuyệt đối CHƯA mua vội khi chưa nổ Pivot.</p>
+            </div>
+            """, unsafe_allow_html=True)
+            if not df_watchlist_dash.empty:
+                display_wl_cols = ["Mã CP", "Ngành", "Giá (VNĐ)", "Điểm Smart Money", "Giai Đoạn", "SEPA", "RS Rating", "Giá Vốn POC", "Trạng Thái Theo Dõi", "Điều Kiện Kích Hoạt Mua"]
+                avail_wl_cols = [c for c in display_wl_cols if c in df_watchlist_dash.columns]
+                df_wl_view = df_watchlist_dash[avail_wl_cols].head(10).reset_index(drop=True)
+                st.session_state["_df_wl_view_syms"] = df_wl_view["Mã CP"].tolist()
+                st.dataframe(
+                    df_wl_view,
+                    width="stretch",
+                    height=280,
+                    hide_index=True,
+                    on_select="rerun",
+                    selection_mode="single-row",
+                    key="dash_wl_df_select"
+                )
+
+                st.caption("👉 Bấm nhanh mã theo dõi để kiểm tra cấu trúc tích lũy:")
+                btn_wl_cols = st.columns(min(6, len(df_watchlist_dash)))
+                for idx_w, (_, r_w) in enumerate(df_watchlist_dash.head(6).iterrows()):
+                    sym_w = r_w["Mã CP"]
+                    btn_wl_cols[idx_w].button(
+                        f"✅ {sym_w}" if sym_w == selected_symbol else f"🔍 {sym_w}",
+                        key=f"dash_wl_{sym_w}",
+                        type="primary" if sym_w == selected_symbol else "secondary",
+                        width="stretch",
+                        on_click=set_selected_symbol,
+                        args=(sym_w,),
+                    )
+            else:
+                st.info("Hiện tại chưa có mã nào trong danh mục theo dõi.")
+
+        with st.expander("⛔ DANH SÁCH CỔ PHIẾU DOWNTREND GIAI ĐOẠN 4 & BỊ PHỦ QUYẾT (BẮT BUỘC TRÁNH XA 100%)", expanded=False):
+            st.markdown("""
+            <div class="avoid-box">
+                <h4 style="margin:0; color:#b71c1c;">⛔ DANH SÁCH CỔ PHIẾU DOWNTREND GIAI ĐOẠN 4 (CẤM BẮT ĐÁY DAO RƠI)</h4>
+                <p style="margin:4px 0 0 0; font-size:0.9rem; color:#c62828;">👆 Nằm dưới MA50/MA200, áp lực bán phân phối lớn, vi phạm nguyên tắc quản trị rủi ro tổ chức. Click để xem chi tiết lý do Phủ quyết.</p>
+            </div>
+            """, unsafe_allow_html=True)
+            if not df_avoid_dash.empty:
+                display_av_cols = ["Mã CP", "Ngành", "Giá (VNĐ)", "Giai Đoạn", "RS Rating", "SEPA", "SMA50 (đ)", "SMA200 (đ)", "Lý Do Cấm Mua"]
+                avail_av_cols = [c for c in display_av_cols if c in df_avoid_dash.columns]
+                df_av_view = df_avoid_dash[avail_av_cols].head(10).reset_index(drop=True)
+                st.session_state["_df_av_view_syms"] = df_av_view["Mã CP"].tolist()
+                st.dataframe(
+                    df_av_view,
+                    width="stretch",
+                    height=260,
+                    hide_index=True,
+                    on_select="rerun",
+                    selection_mode="single-row",
+                    key="dash_av_df_select"
+                )
+
+                st.caption("👉 Bấm nhanh vào mã bên dưới để kiểm tra lý do cảnh báo:")
+                av_cols = st.columns(min(8, len(df_avoid_dash)))
+                for idx_a, (_, r_a) in enumerate(df_avoid_dash.head(8).iterrows()):
+                    sym_a = r_a["Mã CP"]
+                    av_cols[idx_a].button(
+                        f"✅ {sym_a}" if sym_a == selected_symbol else f"⛔ {sym_a}",
+                        key=f"dash_av_{sym_a}",
+                        type="primary" if sym_a == selected_symbol else "secondary",
+                        width="stretch",
+                        on_click=set_selected_symbol,
+                        args=(sym_a,),
+                    )
+
+    elif dash_mode == "🎣 Mạo Hiểm Bắt Đáy Chiết Khấu Sâu (SMC Discount ≤ 35% & RSI < 42)":
         st.markdown("""
-        <div class="buy-box">
-            <h4 style="margin:0; color:#1b5e20;">💎 TOP CỔ PHIẾU CHUẨN ĐIỂM MUA TỔ CHỨC (STAGE 2 UPTREND & SEPA ≥ 5/8)</h4>
-            <p style="margin:4px 0 0 0; font-size:0.9rem; color:#2e7d32;">👆 Đạt đủ chuẩn Stan Weinstein Giai đoạn 2 + Minervini SEPA/VCP và được Hội đồng CIO phê duyệt giải ngân.</p>
+        <div style="background:linear-gradient(135deg, #fff3e0 0%, #ffe0b2 100%); border-left:6px solid #e65100; border-radius:8px; padding:12px 18px; margin-bottom:12px;">
+            <h4 style="margin:0; color:#bf360c;">🎣 KỊCH BẢN MẠO HIỂM: BẮT ĐÁY VÙNG CHIẾT KHẤU SÂU (SMC DISCOUNT & WYCKOFF SPRING)</h4>
+            <p style="margin:4px 0 0 0; font-size:0.92rem; color:#d84315;">
+                ⚡ <b>Quy tắc Quản Trị Rủi Ro Cấp Độ Cao:</b> Dành cho nhà đầu tư tìm kiếm lợi nhuận biên độ lớn khi thị trường/cổ phiếu quá bán. 
+                Tỷ trọng tối đa: <b>5% - 10% NAV</b>. Mua gom từng phần tại vùng Discount, cài Cắt Lỗ Tuyệt Đối dưới đáy nến cũ.
+            </p>
         </div>
         """, unsafe_allow_html=True)
-        if not df_buy_dash.empty:
-            display_buy_cols = ["Mã CP", "Ngành", "Giá (VNĐ)", "Điểm Smart Money", "Giai Đoạn", "RS Rating", "SEPA", "Giá Vốn POC", "Vùng Mua An Toàn", "Cắt Lỗ Cấu Trúc"]
-            avail_buy_cols = [c for c in display_buy_cols if c in df_buy_dash.columns]
-            df_buy_view = df_buy_dash[avail_buy_cols].head(10).reset_index(drop=True)
-            st.session_state["_df_buy_view_syms"] = df_buy_view["Mã CP"].tolist()
+        df_btm_dash = cached_high_risk_bottom_scan()
+        if not df_btm_dash.empty:
+            st.session_state["_df_btm_view_syms"] = df_btm_dash["Mã CP"].tolist()
             st.dataframe(
-                df_buy_view,
+                df_btm_dash,
                 width="stretch",
-                height=280,
+                height=320,
                 hide_index=True,
                 on_select="rerun",
                 selection_mode="single-row",
-                key="dash_buy_df_select"
+                key="dash_btm_df_select"
             )
-
-            st.caption("👉 Hoặc bấm nhanh vào mã mua chuẩn bên dưới:")
-            btn_cols = st.columns(min(6, len(df_buy_dash)))
-            for idx_b, (_, r_b) in enumerate(df_buy_dash.head(6).iterrows()):
+            st.caption("👉 Bấm nhanh mã bắt đáy để mở Studio phân tích nến rút chân & hỗ trợ:")
+            btn_b_cols = st.columns(min(8, len(df_btm_dash)))
+            for idx_b, (_, r_b) in enumerate(df_btm_dash.head(8).iterrows()):
                 sym_b = r_b["Mã CP"]
-                btn_cols[idx_b].button(
-                    f"✅ {sym_b}" if sym_b == selected_symbol else f"💎 {sym_b}",
-                    key=f"dash_buy_{sym_b}",
+                btn_b_cols[idx_b].button(
+                    f"✅ {sym_b}" if sym_b == selected_symbol else f"🎣 {sym_b}",
+                    key=f"dash_btm_{sym_b}",
                     type="primary" if sym_b == selected_symbol else "secondary",
                     width="stretch",
                     on_click=set_selected_symbol,
                     args=(sym_b,),
                 )
         else:
-            st.warning("🛡️ **NGUYÊN TẮC BẢO VỆ VỐN TUYỆT ĐỐI:** Thị trường đang trong giai đoạn điều chỉnh/rủi ro cao. Hiện tại 0 mã đạt trọn vẹn tiêu chuẩn Giải ngân Stage 2 của Hội đồng CIO. Khuyến nghị ưu tiên nắm giữ 100% tiền mặt phòng thủ, chỉ quan sát danh mục Watchlist.")
+            st.info("Hiện không có mã nào nằm trong vùng chiết khấu sâu thỏa mãn tiêu chí bắt đáy an toàn.")
 
-    with col_wl_panel:
+    else:
         st.markdown("""
-        <div class="watchlist-box">
-            <h4 style="margin:0; color:#e65100;">🟡 DANH MỤC THEO DÕI QUAN SÁT (STAGE 1 TÍCH LŨY / CHỜ BỨT PHÁ PIVOT)</h4>
-            <p style="margin:4px 0 0 0; font-size:0.9rem; color:#ef6c00;">👆 Đang tích lũy nền giá Giai đoạn 1 quanh POC (VD: NKG, TPB, VJC, BSR, HDB). Tuyệt đối CHƯA mua vội khi chưa nổ Pivot.</p>
+        <div style="background:linear-gradient(135deg, #f3e5f5 0%, #e1bee7 100%); border-left:6px solid #6a1b9a; border-radius:8px; padding:12px 18px; margin-bottom:12px;">
+            <h4 style="margin:0; color:#4a148c;">⚡ KỊCH BẢN ĐẦU CƠ: DÒNG TIỀN NÓNG BỨT PHÁ (MCDX HOT MONEY & VOLUME SURGE)</h4>
+            <p style="margin:4px 0 0 0; font-size:0.92rem; color:#6a1b9a;">
+                🚀 <b>Chiến Thuật Đánh Nhanh Rút Gọn T+2.5:</b> Tận dụng xung lực dòng tiền cá mập MCDX gia tăng mạnh và thanh khoản đột biến (≥ 1.35x TB20). 
+                Chốt lời chủ động từng phần 10-18%, tuân thủ chặn lãi Trailing Stop theo MA10/MA20.
+            </p>
         </div>
         """, unsafe_allow_html=True)
-        if not df_watchlist_dash.empty:
-            display_wl_cols = ["Mã CP", "Ngành", "Giá (VNĐ)", "Điểm Smart Money", "Giai Đoạn", "SEPA", "RS Rating", "Giá Vốn POC", "Trạng Thái Theo Dõi", "Điều Kiện Kích Hoạt Mua"]
-            avail_wl_cols = [c for c in display_wl_cols if c in df_watchlist_dash.columns]
-            df_wl_view = df_watchlist_dash[avail_wl_cols].head(10).reset_index(drop=True)
-            st.session_state["_df_wl_view_syms"] = df_wl_view["Mã CP"].tolist()
+        df_mom_dash = cached_speculative_momentum_scan()
+        if not df_mom_dash.empty:
+            st.session_state["_df_mom_view_syms"] = df_mom_dash["Mã CP"].tolist()
             st.dataframe(
-                df_wl_view,
+                df_mom_dash,
                 width="stretch",
-                height=280,
+                height=320,
                 hide_index=True,
                 on_select="rerun",
                 selection_mode="single-row",
-                key="dash_wl_df_select"
+                key="dash_mom_df_select"
             )
-
-            st.caption("👉 Bấm nhanh mã theo dõi để kiểm tra cấu trúc tích lũy:")
-            btn_wl_cols = st.columns(min(6, len(df_watchlist_dash)))
-            for idx_w, (_, r_w) in enumerate(df_watchlist_dash.head(6).iterrows()):
-                sym_w = r_w["Mã CP"]
-                btn_wl_cols[idx_w].button(
-                    f"✅ {sym_w}" if sym_w == selected_symbol else f"🔍 {sym_w}",
-                    key=f"dash_wl_{sym_w}",
-                    type="primary" if sym_w == selected_symbol else "secondary",
+            st.caption("👉 Bấm nhanh mã đầu cơ dòng tiền nóng để soi dòng tiền MCDX & Khối lượng:")
+            btn_m_cols = st.columns(min(8, len(df_mom_dash)))
+            for idx_m, (_, r_m) in enumerate(df_mom_dash.head(8).iterrows()):
+                sym_m = r_m["Mã CP"]
+                btn_m_cols[idx_m].button(
+                    f"✅ {sym_m}" if sym_m == selected_symbol else f"⚡ {sym_m}",
+                    key=f"dash_mom_{sym_m}",
+                    type="primary" if sym_m == selected_symbol else "secondary",
                     width="stretch",
                     on_click=set_selected_symbol,
-                    args=(sym_w,),
+                    args=(sym_m,),
                 )
         else:
-            st.info("Hiện tại chưa có mã nào trong danh mục theo dõi.")
-
-    with st.expander("⛔ DANH SÁCH CỔ PHIẾU DOWNTREND GIAI ĐOẠN 4 & BỊ PHỦ QUYẾT (BẮT BUỘC TRÁNH XA 100%)", expanded=False):
-        st.markdown("""
-        <div class="avoid-box">
-            <h4 style="margin:0; color:#b71c1c;">⛔ DANH SÁCH CỔ PHIẾU DOWNTREND GIAI ĐOẠN 4 (CẤM BẮT ĐÁY DAO RƠI)</h4>
-            <p style="margin:4px 0 0 0; font-size:0.9rem; color:#c62828;">👆 Nằm dưới MA50/MA200, áp lực bán phân phối lớn, vi phạm nguyên tắc quản trị rủi ro tổ chức. Click để xem chi tiết lý do Phủ quyết.</p>
-        </div>
-        """, unsafe_allow_html=True)
-        if not df_avoid_dash.empty:
-            display_av_cols = ["Mã CP", "Ngành", "Giá (VNĐ)", "Giai Đoạn", "RS Rating", "SEPA", "SMA50 (đ)", "SMA200 (đ)", "Lý Do Cấm Mua"]
-            avail_av_cols = [c for c in display_av_cols if c in df_avoid_dash.columns]
-            df_av_view = df_avoid_dash[avail_av_cols].head(10).reset_index(drop=True)
-            st.session_state["_df_av_view_syms"] = df_av_view["Mã CP"].tolist()
-            st.dataframe(
-                df_av_view,
-                width="stretch",
-                height=260,
-                hide_index=True,
-                on_select="rerun",
-                selection_mode="single-row",
-                key="dash_av_df_select"
-            )
-
-            st.caption("👉 Bấm nhanh vào mã bên dưới để kiểm tra lý do cảnh báo:")
-            av_cols = st.columns(min(8, len(df_avoid_dash)))
-            for idx_a, (_, r_a) in enumerate(df_avoid_dash.head(8).iterrows()):
-                sym_a = r_a["Mã CP"]
-                av_cols[idx_a].button(
-                    f"✅ {sym_a}" if sym_a == selected_symbol else f"⛔ {sym_a}",
-                    key=f"dash_av_{sym_a}",
-                    type="primary" if sym_a == selected_symbol else "secondary",
-                    width="stretch",
-                    on_click=set_selected_symbol,
-                    args=(sym_a,),
-                )
+            st.info("Hiện không có mã nào có tín hiệu bùng nổ thanh khoản và dòng tiền nóng đạt ngưỡng.")
 
     st.markdown("---")
     d_ov_quick = cached_derivatives_overview()
@@ -866,6 +969,8 @@ with tab_screener:
             [
                 ("vsa_smc", "💎 Điểm Mua Tổ Chức: VSA • VPA • SMC (Stage 2 Uptrend & SEPA ≥ 5/8)"),
                 ("vsa_watchlist", "🟡 Danh Mục Tích Lũy Stage 1 Theo Dõi Quan Sát (Chờ Nổ Pivot - NKG, TPB, VJC)"),
+                ("high_risk_bottom_fishing", "🎣 Kịch Bản Mạo Hiểm: Bắt Đáy Chiết Khấu Sâu (SMC Discount ≤ 35% & RSI < 42)"),
+                ("speculative_momentum", "⚡ Kịch Bản Đầu Cơ: Dòng Tiền Nóng Bứt Phá (Vol ≥ 1.35x TB20 & MCDX Hot Money)"),
                 ("bottom_fishing", "🎣 Cổ Phiếu Bắt Đáy An Toàn / Tạo Đáy Tại Hỗ Trợ (Wyckoff Spring • RSI Thấp • Có Cơ Bản)"),
                 ("sepa_vcp", "🚀 Siêu Cổ Phiếu Mark Minervini SEPA (≥ 6/8) & Mẫu Hình Thu Hẹp VCP"),
                 ("canslim_leaders", "👑 Cổ Phiếu Dẫn Dắt Thị Trường CANSLIM (RS Rating ≥ 72 & Stage 2)"),
@@ -1305,22 +1410,33 @@ with tab_portfolio:
 
 # ==================== TAB 11: BACKTEST & DYNAMIC AGENTS ====================
 with tab_strategy:
-    st.markdown('<div class="main-title">⚙️ Kiểm Thử Chiến Lược (Backtest T+2.5) & Quản Lý Agent Động</div>', unsafe_allow_html=True)
+    st.markdown('<div class="main-title">⚙️ Kiểm Thử Chiến Lược (Backtest T+2.5) & Tự Học Hỏi Vòng Lặp Phản Tư</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="sub-title">Mô phỏng chi tiết quá trình giao dịch trong quá khứ cho mã <b>{selected_symbol}</b> theo quy chế T+2.5, thuế phí thực tế, trượt giá và quản trị rủi ro Minervini/Weinstein/SMC. Tự động ghi nhớ các sai lầm thua lỗ vào Bộ Não Tự Học.</div>', unsafe_allow_html=True)
+    
     col_strat_cfg, col_risk_cfg = st.columns(2)
     with col_strat_cfg:
         strat_type = st.selectbox(
-            "Loại chiến lược kiểm thử:",
+            "Loại chiến lược kiểm thử định lượng:",
             [
-                "SMA Crossover (Golden/Death Cross)",
-                "RSI Mean Reversion (Quá Bán / Quá Mua)",
-                "MACD Crossover",
-                "Bollinger Bands Bật Đáy / Đỉnh",
-                "Breakout Vượt Đỉnh 20 Phiên + Vol Bùng Nổ"
+                "💎 VSA & SMC Smart Money (Discount Zone & CHoCH Breakout)",
+                "🚀 Siêu Cổ Phiếu Mark Minervini VCP (Pivot Breakout & Vol Lớn)",
+                "🎣 Kịch Bản Mạo Hiểm: Bắt Đáy Quá Bán (RSI Oversold & Spring)",
+                "⚡ Breakout Vượt Đỉnh 20 Phiên + Vol Bùng Nổ",
+                "📈 SMA Crossover (Golden/Death Cross)",
+                "🌊 RSI Mean Reversion (Quá Bán / Quá Mua)",
+                "📊 MACD Crossover",
+                "🎯 Bollinger Bands Bật Đáy / Đỉnh"
             ]
         )
-        if "SMA" in strat_type:
+        if "VSA & SMC" in strat_type:
+            strategy = VSASMCStrategy()
+        elif "Minervini VCP" in strat_type:
+            strategy = MinerviniVCPStrategy()
+        elif "Mạo Hiểm" in strat_type:
+            strategy = HighRiskBottomFishingStrategy()
+        elif "SMA" in strat_type:
             strategy = SMACrossoverStrategy(fast_period=10, slow_period=30)
-        elif "RSI" in strat_type:
+        elif "RSI Mean" in strat_type:
             strategy = RSIStrategy(oversold=32.0, overbought=70.0)
         elif "MACD" in strat_type:
             strategy = MACDStrategy()
@@ -1330,24 +1446,138 @@ with tab_strategy:
             strategy = BreakoutVolumeStrategy(lookback=20, volume_factor=1.4)
 
     with col_risk_cfg:
-        bt_capital = st.number_input("Vốn kiểm thử (VNĐ):", min_value=50_000_000, max_value=10_000_000_000, value=500_000_000, step=50_000_000)
-        bt_days = st.select_slider("Số ngày lịch sử kiểm thử:", options=[180, 365, 730], value=365)
+        bt_capital = st.number_input("Vốn kiểm thử ban đầu (VNĐ):", min_value=50_000_000, max_value=10_000_000_000, value=500_000_000, step=50_000_000)
+        bt_days = st.select_slider("Số ngày dữ liệu lịch sử kiểm thử:", options=[180, 365, 730], value=365)
 
-    if st.button("🚀 Chạy Kiểm Thử Chiến Lược", type="primary"):
-        df_bt = data_engine.get_history(selected_symbol, days=bt_days)
-        if not df_bt.empty and len(df_bt) >= 30:
-            backtester = StrategyBacktester(initial_capital=bt_capital, stop_loss_pct=7.0, take_profit_pct=18.0, commission_rate=0.0015, tax_rate=0.0010, t_plus=2)
-            st.session_state["bt_result"] = backtester.run(df_bt, strategy)
+    if st.button("🚀 Chạy Kiểm Thử Chiến Lược Lịch Sử", type="primary", width="stretch"):
+        with st.spinner(f"Đang mô phỏng giao dịch lịch sử {bt_days} ngày cho mã {selected_symbol}..."):
+            df_bt = data_engine.get_history(selected_symbol, days=bt_days)
+            if not df_bt.empty and len(df_bt) >= 30:
+                backtester = StrategyBacktester(initial_capital=bt_capital, stop_loss_pct=7.0, take_profit_pct=18.0, commission_rate=0.0015, tax_rate=0.0010, t_plus=2)
+                st.session_state["bt_result"] = backtester.run(df_bt, strategy)
+                st.session_state["bt_symbol"] = selected_symbol
+            else:
+                st.error("Không đủ dữ liệu lịch sử để backtest mã này.")
 
     if "bt_result" in st.session_state:
         res = st.session_state["bt_result"]
         metrics = res["metrics"]
-        m1, m2, m3, m4, m5 = st.columns(5)
+        bt_sym = st.session_state.get("bt_symbol", selected_symbol)
+
+        st.markdown(f"#### 📊 Kết Quả Mô Phỏng Chiến Lược Cho Mã **{bt_sym}** ({res.get('strategy_name', '')})")
+        m1, m2, m3, m4, m5, m6 = st.columns(6)
         m1.metric("Lợi Nhuận Chiến Lược", f"{metrics.get('total_return_pct', 0.0):+.2f}%")
         m2.metric("Mua & Nắm Giữ", f"{metrics.get('benchmark_return_pct', 0.0):+.2f}%")
-        m3.metric("Tỷ Lệ Thắng", f"{metrics.get('win_rate_pct', 0)}%")
-        m4.metric("Max Drawdown", f"{metrics.get('max_drawdown_pct', 0):.2f}%")
-        m5.metric("Tổng Số Lệnh", f"{metrics.get('total_trades', 0)}")
+        m3.metric("Alpha (Vượt Trội)", f"{metrics.get('alpha_pct', 0.0):+.2f}%")
+        m4.metric("Tỷ Lệ Thắng", f"{metrics.get('win_rate_pct', 0)}%", f"Lệnh thắng: {metrics.get('win_count', 0)}/{metrics.get('total_trades', 0)}")
+        m5.metric("Max Drawdown", f"{metrics.get('max_drawdown_pct', 0):.2f}%")
+        m6.metric("Sharpe Ratio", f"{metrics.get('sharpe_ratio', 0.0):.2f}")
+
+        # Interactive Equity Curve & Drawdown Charts
+        eq_df = res.get("equity_curve")
+        if eq_df is not None and not eq_df.empty:
+            st.markdown("##### 📈 Biểu Đồ Tăng Trưởng Tài Khoản (Equity Curve) & Mức Độ Sụt Giảm (Drawdown)")
+            fig_bt = make_subplots(
+                rows=2, cols=1,
+                shared_xaxes=True,
+                vertical_spacing=0.08,
+                row_heights=[0.7, 0.3],
+                subplot_titles=(f"Tài Sản Ròng Chiến Lược vs Mua & Nắm Giữ ({bt_sym})", "Mức Độ Sụt Giảm Tài Khoản (Drawdown %)")
+            )
+            # Strategy Equity Curve
+            fig_bt.add_trace(
+                go.Scatter(
+                    x=eq_df["time"],
+                    y=eq_df["portfolio_value"],
+                    name="Chiến Lược AI",
+                    line=dict(color="#1565c0", width=2.5)
+                ),
+                row=1, col=1
+            )
+            # Benchmark Buy & Hold Curve
+            init_cap = res.get("initial_capital", 100_000_000)
+            bench_curve = init_cap * (eq_df["close_price"] / eq_df["close_price"].iloc[0])
+            fig_bt.add_trace(
+                go.Scatter(
+                    x=eq_df["time"],
+                    y=bench_curve,
+                    name="Benchmark (Mua & Nắm Giữ)",
+                    line=dict(color="#78909c", width=1.5, dash="dash")
+                ),
+                row=1, col=1
+            )
+            # Drawdown Area Chart
+            running_max = eq_df["portfolio_value"].cummax()
+            dd_series = (eq_df["portfolio_value"] - running_max) / running_max * 100.0
+            fig_bt.add_trace(
+                go.Scatter(
+                    x=eq_df["time"],
+                    y=dd_series,
+                    name="Drawdown (%)",
+                    fill="tozeroy",
+                    line=dict(color="#d32f2f", width=1.5),
+                    fillcolor="rgba(211, 47, 47, 0.2)"
+                ),
+                row=2, col=1
+            )
+            fig_bt.update_layout(
+                height=520,
+                margin=dict(l=30, r=30, t=40, b=30),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                hovermode="x unified",
+                template="plotly_white"
+            )
+            st.plotly_chart(fig_bt, use_container_width=True)
+
+        # Nhật Ký Lệnh Giao Dịch
+        trades = res.get("trades", [])
+        with st.expander(f"📋 Nhật Ký Lệnh Chi Tiết Lịch Sử ({len(trades)} Lệnh Thực Hiện)", expanded=True):
+            if trades:
+                df_tr = pd.DataFrame(trades)
+                tr_cols_map = {
+                    "entry_date": "Ngày Mua",
+                    "exit_date": "Ngày Bán",
+                    "entry_price": "Giá Mua (đ)",
+                    "exit_price": "Giá Bán (đ)",
+                    "shares": "Số Lượng (CP)",
+                    "pnl_vnd": "Lãi/Lỗ (VNĐ)",
+                    "pnl_pct": "Tỷ Suất (%)",
+                    "holding_days": "Số Ngày Giữ",
+                    "exit_reason": "Lý Do Thoát Lệnh"
+                }
+                avail_tr = [c for c in tr_cols_map.keys() if c in df_tr.columns]
+                df_tr_view = df_tr[avail_tr].rename(columns=tr_cols_map)
+                st.dataframe(df_tr_view, width="stretch", hide_index=True)
+            else:
+                st.info("Không phát sinh lệnh giao dịch nào trong khoảng thời gian này do điều kiện lọc quá khắt khe.")
+
+        # VÒNG LẶP PHẢN TƯ VÀ TỰ ĐỘNG HỌC HỎI TỪ CÁC LỆNH THUA LỖ (AUTO-TUNING LOOP)
+        st.markdown("---")
+        st.markdown("#### 🧠 Vòng Lặp Phản Tư & Tự Học Hỏi Từ Các Sai Lầm Của Chiến Lược")
+        st.caption("Trích xuất nguyên nhân gốc rễ của từng lệnh cắt lỗ/thua lỗ trong backtest, tổng hợp thành quy tắc điều chỉnh tự động và nạp trực tiếp vào Bộ Não Tự Học (`data/self_learning_memory.json`).")
+        
+        c_learn_btn, c_learn_info = st.columns([1, 2])
+        with c_learn_btn:
+            trigger_learn = st.button("🧠 Phân Tích Sai Lầm & Tự Học Hỏi (Auto-Tuning Loop)", type="secondary", width="stretch")
+        
+        if trigger_learn:
+            backtester = StrategyBacktester(initial_capital=bt_capital, stop_loss_pct=7.0, take_profit_pct=18.0)
+            learn_out = backtester.analyze_mistakes_and_self_learn(res, bt_sym)
+            if learn_out.get("status") == "success":
+                st.success(f"✅ {learn_out.get('message')}")
+                with st.expander(f"📖 Chi Tiết {learn_out.get('learned_rules_count')} Bài Học Mới Được Nạp Vào Bộ Não Tự Học", expanded=True):
+                    for r in learn_out.get("learned_rules", []):
+                        st.markdown(f"""
+                        <div style="background:#f1f8e9; border-left:4px solid #33691e; padding:8px 12px; border-radius:6px; margin-bottom:8px;">
+                            <b>📌 {r.get('id')}: {r.get('category')}</b><br>
+                            - <b>Tình huống sai lầm:</b> {r.get('mistake_summary')}<br>
+                            - <b>Nguyên nhân gốc rễ:</b> {r.get('root_cause')}<br>
+                            - <b>Quy tắc sửa đổi áp dụng:</b> <code>{r.get('corrective_rule')}</code><br>
+                            - <b>Điều kiện kích hoạt phạt điểm:</b> <code>{r.get('trigger_condition')}</code> (Phạt: {r.get('penalty_points')}đ)
+                        </div>
+                        """, unsafe_allow_html=True)
+            else:
+                st.info(learn_out.get("message"))
 
 
 # ==================== TAB 12: INSTITUTIONAL CONSENSUS CRITIQUE & USER GUIDE ====================

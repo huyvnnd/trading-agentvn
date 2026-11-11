@@ -28,6 +28,7 @@ from trading_agent.portfolio import PortfolioManager
 from trading_agent.alert_engine import AlertEngine
 from trading_agent.derivatives_agent import DerivativesAgent
 from trading_agent.self_learning_engine import SelfLearningEngine
+from trading_agent.position_doctor import PositionDoctor
 
 # Tập hợp đầy đủ các từ tiếng Việt 3 chữ cái (có dấu & không dấu) để tuyệt đối không nhận nhầm thành mã cổ phiếu
 VIETNAMESE_STOP_WORDS = {
@@ -78,6 +79,7 @@ class TradingAgent:
         self.self_learning = SelfLearningEngine()
         self.cio_agent = CIOAgent(debate_engine=self.debate_engine, self_learning=self.self_learning)
         self.dynamic_manager = DynamicAgentManager()
+        self.position_doctor = PositionDoctor(data_engine=self.de)
 
         # Trạng thái đồng bộ với UI khi người dùng chat
         self.last_analyzed_symbol = None
@@ -95,6 +97,19 @@ class TradingAgent:
 
         msg = user_message.strip()
         msg_lower = msg.lower()
+
+        # =========================================================================
+        # 0. CHẨN ĐOÁN VỊ THẾ NẮM GIỮ & KẾ HOẠCH CỨU VÃN THUA LỖ (POSITION DOCTOR)
+        # Bắt chính xác câu hỏi nhà đầu tư đang kẹp hàng, đang lỗ (VD: đang giữ 7000 cp TCM giá 16 xử lý sao)
+        # =========================================================================
+        holding_info = self.position_doctor.parse_holding_query(msg)
+        if holding_info:
+            self.last_analyzed_symbol = holding_info["symbol"]
+            return self.position_doctor.generate_remediation_report(
+                symbol=holding_info["symbol"],
+                quantity=holding_info["quantity"],
+                cost_price=holding_info["cost_price"]
+            )
 
         # Kiểm tra xem có cảnh báo phản biện rủi ro nào cần đính kèm vào kết quả thực thi không
         critique_result = self.dynamic_manager.critique_user_intent(msg)
@@ -203,6 +218,20 @@ class TradingAgent:
             "nổ vol", "no vol", "đột biến khối lượng", "dot bien khoi luong", "định giá rẻ", "dinh gia re",
             "pe thấp", "pe thap", "roe cao"
         ])
+
+        # Nếu người dùng yêu cầu lọc cổ phiếu bắt đáy mạo hiểm hoặc dòng tiền nóng
+        is_high_risk_query = any(k in msg_lower for k in [
+            "mạo hiểm", "mao hiem", "rủi ro cao", "rui ro cao", "lợi nhuận cao", "loi nhuan cao",
+            "bắt đáy mạo hiểm", "bat day mao hiem", "chiết khấu sâu", "chiet khau sau"
+        ])
+        if is_high_risk_query and not multi_syms:
+            return self._handle_high_risk_screener_query(msg_lower) + advisory_note
+
+        is_speculative_momentum = any(k in msg_lower for k in [
+            "đầu cơ", "dau co", "dòng tiền nóng", "dong tien nong", "hot money", "lướt sóng", "luot song"
+        ])
+        if is_speculative_momentum and not multi_syms:
+            return self._handle_speculative_momentum_query(msg_lower) + advisory_note
 
         # Nếu người dùng yêu cầu lọc cổ phiếu bắt đáy (mà không chỉ định 1 mã cụ thể) -> Chạy bộ lọc Bắt Đáy An Toàn ngay!
         if is_bottom_fishing_query and not multi_syms:
@@ -722,6 +751,60 @@ class TradingAgent:
 ---
 💡 *Để xem phiên họp phản biện 7 lượt và nghị quyết CIO cho từng mã cụ thể, hãy gõ: `Phân tích NKG` hoặc `Phân tích VIC`.*
 """
+
+    def _handle_high_risk_screener_query(self, msg_lower: str) -> str:
+        df_risk = self.vsa_screener.scan_high_risk_bottom_fishing_universe()
+        if df_risk.empty:
+            return "Hiện tại không có mã nào đạt điều kiện chiết khấu sâu / quá bán mạo hiểm."
+        self.last_screened_df = df_risk
+        self.last_screened_filter = "high_risk_bottom"
+        self.last_analyzed_symbol = df_risk.iloc[0]["Mã CP"]
+
+        table_rows = [
+            "| Mã CP | Ngành | Giá (đ) | Vị Trí SMC | RSI(14) | Williams %R | Vùng Mua Gom | Cắt Lỗ Đáy Cũ | Mục Tiêu Hồi Phục | Tỷ Lệ R:R |",
+            "| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
+        ]
+        for _, r in df_risk.head(8).iterrows():
+            table_rows.append(
+                f"| **{r['Mã CP']}** | {r.get('Ngành', '—')} | {r['Giá (VNĐ)']:,.0f} | `{r['Vị Trí SMC']}` | "
+                f"**{r['RSI(14)']}** | `{r['Williams %R']}` | `{r['Vùng Mua Gom']}` | "
+                f"`{r['Cắt Lỗ Đáy Cũ']}` | `{r['Mục Tiêu Nảy Hồi']}` | **{r['Tỷ Lệ R:R']}** |"
+            )
+
+        return (
+            "## 🎣 BỘ LỌC KỊCH BẢN MẠO HIỂM: BẮT ĐÁY CHIẾT KHẤU SÂU & WYCKOFF SPRING (HIGH RISK - HIGH RETURN)\n"
+            "> ⚠️ **CẢNH BÁO QUẢN TRỊ RỦI RO:** Đây là chiến lược dành riêng cho nhà đầu tư có khẩu vị rủi ro cao. "
+            "Các mã dưới đây đã rơi sâu vào vùng Quá Bán (RSI < 42 hoặc SMC Discount <= 35%) và đang tiệm cận hỗ trợ cứng đáy cũ. "
+            "**Khuyến nghị tỷ trọng phân bổ: Tối đa 5% - 10% NAV, tuân thủ tuyệt đối cắt lỗ nếu thủng đáy.**\n\n"
+            + "\n".join(table_rows)
+        )
+
+    def _handle_speculative_momentum_query(self, msg_lower: str) -> str:
+        df_mom = self.vsa_screener.scan_speculative_momentum_universe()
+        if df_mom.empty:
+            return "Hiện tại không có mã nào có dòng tiền nóng đột biến vượt trội."
+        self.last_screened_df = df_mom
+        self.last_screened_filter = "speculative_momentum"
+        self.last_analyzed_symbol = df_mom.iloc[0]["Mã CP"]
+
+        table_rows = [
+            "| Mã CP | Ngành | Giá (đ) | Đột Biến Vol | MCDX Hot Money | Vị Thế Kỹ Thuật | Điểm Vào Lệnh | Cắt Lỗ MA20 | Mục Tiêu TP1 |",
+            "| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
+        ]
+        for _, r in df_mom.head(8).iterrows():
+            table_rows.append(
+                f"| **{r['Mã CP']}** | {r.get('Ngành', '—')} | {r['Giá (VNĐ)']:,.0f} | **{r['Đột Biến Vol']}** | "
+                f"🔥 `{r['MCDX Hot Money']}` | `{r['Vị Thế Giá']}` | `{r['Điểm Vào Lệnh']}` | "
+                f"`{r['Cắt Lỗ MA20']}` | **{r['Mục Tiêu TP1']}** |"
+            )
+
+        return (
+            "## ⚡ BỘ LỌC ĐẦU CƠ ĐÀ TĂNG TRƯỞNG & DÒNG TIỀN NÓNG (HOT MONEY MOMENTUM BREAKOUT)\n"
+            "> 🚀 **Chiến lược lướt sóng đà tăng (Momentum Trading):** Sàng lọc các mã bùng nổ thanh khoản gấp > 1.30x TB20, "
+            "vượt đỉnh ngắn hạn 20 phiên với dòng tiền nóng MCDX bùng nổ. "
+            "**Khuyến nghị tỷ trọng: 10% - 15% NAV, bám sát đường MA20 để trailing stop.**\n\n"
+            + "\n".join(table_rows)
+        )
 
     def _handle_institutional_committee_analysis(self, symbol: str) -> str:
         """Thực hiện quy trình thẩm định đầy đủ của Hội Đồng Đầu Tư (7 Lượt Tranh Biện + 9 Đại Kiện Tướng + Định Giá Damodaran + FinRL Sizing)."""

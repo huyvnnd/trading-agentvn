@@ -1,11 +1,11 @@
 {
   "version": "2.0",
-  "last_audit_time": "2026-11-07 23:11:25",
-  "total_audits_run": 3,
-  "win_rate_pct": 15.4,
-  "avg_return_t5_pct": -1.57,
+  "last_audit_time": "2026-11-08 05:09:05",
+  "total_audits_run": 4,
+  "win_rate_pct": 47.4,
+  "avg_return_t5_pct": 1.04,
   "adaptive_params": {
-    "min_breakout_vol_ratio": 1.45,
+    "min_breakout_vol_ratio": 1.5,
     "max_poc_extension_pct": 6.9,
     "stage4_downtrend_veto": true,
     "value_trap_roe_floor": 10.0,
@@ -28,7 +28,7 @@
       "penalty_points": -18.0,
       "force_hold_or_avoid": true,
       "status": "Đang kích hoạt (Active)",
-      "verified_saves": 50
+      "verified_saves": 57
     },
     {
       "id": "SL-002",
@@ -113,9 +113,107 @@
       "force_hold_or_avoid": true,
       "status": "Đang kích hoạt (Active - Institutional Standard)",
       "verified_saves": 1
+    },
+    {
+      "id": "SL-BT-TCM-8",
+      "timestamp": "2026-11-11 18:22",
+      "symbol": "TCM",
+      "category": "Quản Trị Rủi Ro Cắt Lỗ Backtest",
+      "mistake_summary": "Lệnh mua mã TCM ngày 2026-07-02 bị lỗ -7.0% (Thoát: Cắt Lỗ (-7.0%)).",
+      "root_cause": "Vào lệnh khi xung lực hồi phục chưa vững chắc hoặc xu hướng chung đang giảm.",
+      "corrective_rule": "Tại mã TCM, khi backtest phát hiện drawdown, nâng ngưỡng dừng lỗ lên tối thiểu 6% và bắt buộc chờ xác nhận nến rút chân.",
+      "trigger_condition": "symbol == 'TCM' and rsi < 35",
+      "penalty_points": -10.0,
+      "force_hold_or_avoid": false,
+      "status": "Đã Tự Động Học (Auto-Learned via Backtest)",
+      "verified_saves": 1
+    },
+    {
+      "id": "SL-BT-TCM-10",
+      "timestamp": "2026-11-11 18:22",
+      "symbol": "TCM",
+      "category": "Quản Trị Rủi Ro Cắt Lỗ Backtest",
+      "mistake_summary": "Lệnh mua mã TCM ngày 2026-04-08 bị lỗ -4.0% (Thoát: Tín hiệu Bán (Strategy Exit)).",
+      "root_cause": "Vào lệnh khi xung lực hồi phục chưa vững chắc hoặc xu hướng chung đang giảm.",
+      "corrective_rule": "Tại mã TCM, khi backtest phát hiện drawdown, nâng ngưỡng dừng lỗ lên tối thiểu 6% và bắt buộc chờ xác nhận nến rút chân.",
+      "trigger_condition": "symbol == 'TCM' and rsi < 35",
+      "penalty_points": -10.0,
+      "force_hold_or_avoid": false,
+      "status": "Đã Tự Động Học (Auto-Learned via Backtest)",
+      "verified_saves": 1
+    },
+    {
+      "id": "SL-BT-TCM-12",
+      "timestamp": "2026-11-11 18:22",
+      "symbol": "TCM",
+      "category": "Quản Trị Rủi Ro Cắt Lỗ Backtest",
+      "mistake_summary": "Lệnh mua mã TCM ngày 2026-03-31 bị lỗ -3.5% (Thoát: Tín hiệu Bán (Strategy Exit)).",
+      "root_cause": "Vào lệnh khi xung lực hồi phục chưa vững chắc hoặc xu hướng chung đang giảm.",
+      "corrective_rule": "Tại mã TCM, khi backtest phát hiện drawdown, nâng ngưỡng dừng lỗ lên tối thiểu 6% và bắt buộc chờ xác nhận nến rút chân.",
+      "trigger_condition": "symbol == 'TCM' and rsi < 35",
+      "penalty_points": -10.0,
+      "force_hold_or_avoid": false,
+      "status": "Đã Tự Động Học (Auto-Learned via Backtest)",
+      "verified_saves": 1
+    },
+    {
+      "id": "SL-BT-TCM-11",
+      "timestamp": "2026-11-11 18:22",
+      "symbol": "TCM",
+      "category": "Quản Trị Rủi Ro Cắt Lỗ Backtest",
+      "mistake_summary": "Lệnh mua mã TCM ngày 2026-07-02 bị lỗ -7.0% (Thoát: Cắt Lỗ (-7.0%)).",
+      "root_cause": "Vào lệnh khi xung lực hồi phục chưa vững chắc hoặc xu hướng chung đang giảm.",
+      "corrective_rule": "Tại mã TCM, khi backtest phát hiện drawdown, nâng ngưỡng dừng lỗ lên tối thiểu 6% và bắt buộc chờ xác nhận nến rút chân.",
+      "trigger_condition": "symbol == 'TCM' and rsi < 35",
+      "penalty_points": -10.0,
+      "force_hold_or_avoid": false,
+      "status": "Đã Tự Động Học (Auto-Learned via Backtest)",
+      "verified_saves": 1
+    },
+    {
+      "id": "SL-BT-TCM-13",
+      "timestamp": "2026-11-11 18:22",
+      "symbol": "TCM",
+      "category": "Quản Trị Rủi Ro Cắt Lỗ Backtest",
+      "mistake_summary": "Lệnh mua mã TCM ngày 2026-04-08 bị lỗ -4.0% (Thoát: Tín hiệu Bán (Strategy Exit)).",
+      "root_cause": "Vào lệnh khi xung lực hồi phục chưa vững chắc hoặc xu hướng chung đang giảm.",
+      "corrective_rule": "Tại mã TCM, khi backtest phát hiện drawdown, nâng ngưỡng dừng lỗ lên tối thiểu 6% và bắt buộc chờ xác nhận nến rút chân.",
+      "trigger_condition": "symbol == 'TCM' and rsi < 35",
+      "penalty_points": -10.0,
+      "force_hold_or_avoid": false,
+      "status": "Đã Tự Động Học (Auto-Learned via Backtest)",
+      "verified_saves": 1
+    },
+    {
+      "id": "SL-BT-TCM-15",
+      "timestamp": "2026-11-11 18:22",
+      "symbol": "TCM",
+      "category": "Quản Trị Rủi Ro Cắt Lỗ Backtest",
+      "mistake_summary": "Lệnh mua mã TCM ngày 2026-03-31 bị lỗ -3.5% (Thoát: Tín hiệu Bán (Strategy Exit)).",
+      "root_cause": "Vào lệnh khi xung lực hồi phục chưa vững chắc hoặc xu hướng chung đang giảm.",
+      "corrective_rule": "Tại mã TCM, khi backtest phát hiện drawdown, nâng ngưỡng dừng lỗ lên tối thiểu 6% và bắt buộc chờ xác nhận nến rút chân.",
+      "trigger_condition": "symbol == 'TCM' and rsi < 35",
+      "penalty_points": -10.0,
+      "force_hold_or_avoid": false,
+      "status": "Đã Tự Động Học (Auto-Learned via Backtest)",
+      "verified_saves": 1
     }
   ],
   "audit_history": [
+    {
+      "timestamp": "2026-11-08 05:09:05",
+      "symbols_audited": 10,
+      "sample_trades": 19,
+      "win_rate_pct": 47.4,
+      "avg_return_t5_pct": 1.04,
+      "false_breakouts_detected": 5,
+      "chase_losses_detected": 0,
+      "downtrend_traps_detected": 4,
+      "adjustments": [
+        "Phát hiện 5 lệnh lỗ T+5 do nổ giá thiếu Vol -> Tự động nâng ngưỡng `min_breakout_vol_ratio` từ 1.45x lên **1.5x**.",
+        "Phát hiện 4 nhịp Bull-trap dưới MA50 gây lỗ T+5 -> Giữ nguyên chế độ **VETO Chặn Mua Tuyệt Đối** với cổ phiếu dưới MA50/Stage 4."
+      ]
+    },
     {
       "timestamp": "2026-11-07 23:11:25",
       "symbols_audited": 10,

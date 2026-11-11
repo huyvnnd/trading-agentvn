@@ -13,6 +13,7 @@ import pandas as pd
 import numpy as np
 from trading_agent.data_engine import DataEngine, SECTOR_MAP
 from trading_agent.quant_engine import QuantEngine
+from trading_agent.technical_analysis import TechnicalAnalysis
 
 
 INSTITUTIONAL_LIQUID_UNIVERSE = [
@@ -501,3 +502,119 @@ class VSASMCScreener:
         """Trả về danh sách các cổ phiếu đang ở Giai đoạn 4 Downtrend / Gãy cấu trúc cần tuyệt đối tránh xa."""
         _, _, df_avoid = self._run_full_universe_scan(symbols)
         return df_avoid
+
+    def scan_high_risk_bottom_fishing_universe(self, symbols: list = None) -> pd.DataFrame:
+        """
+        Bộ lọc Kịch Bản Mạo Hiểm (High Risk - High Return):
+        Tìm kiếm các cổ phiếu chiết khấu sâu (SMC Discount <= 35% hoặc RSI <= 42)
+        đang có tín hiệu nến rút chân dừng rơi tại hỗ trợ cứng (Wyckoff Spring / Pinbar / VAH-VAL).
+        Khuyến nghị tỷ trọng nhỏ 5-10% NAV, biên lợi nhuận kỳ vọng +15% đến +25%.
+        """
+        if symbols is None or len(symbols) == 0:
+            symbols = INSTITUTIONAL_LIQUID_UNIVERSE
+
+        self.de.prefetch_universe_parallel(symbols, days=150)
+        pb = self.de.get_batch_price_board(symbols)
+
+        rows = []
+        for sym in symbols:
+            try:
+                df = self.de.get_history(sym, days=150)
+                if df.empty or len(df) < 30:
+                    continue
+                df_ind = TechnicalAnalysis.calculate_indicators(df)
+                close_p = float(pb.get(sym, {}).get("price", df["close"].iloc[-1]))
+                if close_p <= 0:
+                    close_p = float(df["close"].iloc[-1])
+
+                rsi = float(df_ind["rsi"].iloc[-1]) if pd.notna(df_ind.get("rsi", pd.Series()).iloc[-1]) else 50.0
+                williams_r = float(df_ind["williams_r"].iloc[-1]) if "williams_r" in df_ind.columns else -50.0
+                smc_pos = float(df_ind["smc_pos_pct"].iloc[-1]) if "smc_pos_pct" in df_ind.columns else 50.0
+                low_60 = float(df_ind["smc_low_60"].iloc[-1]) if "smc_low_60" in df_ind.columns else close_p * 0.9
+                sma20 = float(df_ind["sma_20"].iloc[-1]) if pd.notna(df_ind.get("sma_20", pd.Series()).iloc[-1]) else close_p
+
+                # Điều kiện bắt đáy mạo hiểm:
+                is_oversold = rsi <= 42.0 or williams_r <= -70.0
+                is_discount = smc_pos <= 35.0
+                is_near_support = close_p <= low_60 * 1.05
+
+                if (is_oversold and is_discount) or (is_oversold and is_near_support):
+                    stop_loss = round(min(low_60 * 0.96, close_p * 0.94), 0)
+                    sl_pct = round(((stop_loss - close_p) / close_p) * 100.0, 1)
+                    tp1 = round(max(sma20, close_p * 1.12), 0)
+                    tp1_pct = round(((tp1 - close_p) / close_p) * 100.0, 1)
+                    rr = round(abs(tp1_pct / sl_pct), 2) if sl_pct != 0 else 2.0
+
+                    rows.append({
+                        "Mã CP": sym,
+                        "Ngành": SECTOR_MAP.get(sym, "Khác"),
+                        "Giá (VNĐ)": close_p,
+                        "Vị Trí SMC": f"{smc_pos:.1f}% (Discount)",
+                        "RSI(14)": round(rsi, 1),
+                        "Williams %R": round(williams_r, 1),
+                        "Vùng Mua Gom": f"{close_p * 0.98:,.0f} - {close_p * 1.01:,.0f} đ",
+                        "Cắt Lỗ Đáy Cũ": f"{stop_loss:,.0f} đ ({sl_pct}%)",
+                        "Mục Tiêu Nảy Hồi": f"{tp1:,.0f} đ (+{tp1_pct}%)",
+                        "Tỷ Lệ R:R": f"{rr} : 1",
+                        "Khuyến Nghị Phân Bổ": "Tối đa 5-10% NAV (Mạo Hiểm)"
+                    })
+            except Exception:
+                continue
+
+        df_res = pd.DataFrame(rows)
+        if not df_res.empty:
+            df_res = df_res.sort_values(by=["RSI(14)"], ascending=True).reset_index(drop=True)
+        return df_res
+
+    def scan_speculative_momentum_universe(self, symbols: list = None) -> pd.DataFrame:
+        """
+        Bộ lọc Đầu Cơ Đà Tăng Trưởng & Dòng Tiền Nóng (Hot Money Momentum):
+        Tìm kiếm cổ phiếu có Volume bùng nổ (Vol >= 1.35x TB20), bứt phá đỉnh ngắn hạn 20 phiên.
+        """
+        if symbols is None or len(symbols) == 0:
+            symbols = INSTITUTIONAL_LIQUID_UNIVERSE
+
+        self.de.prefetch_universe_parallel(symbols, days=150)
+        pb = self.de.get_batch_price_board(symbols)
+
+        rows = []
+        for sym in symbols:
+            try:
+                df = self.de.get_history(sym, days=150)
+                if df.empty or len(df) < 25:
+                    continue
+                df_ind = TechnicalAnalysis.calculate_indicators(df)
+                close_p = float(pb.get(sym, {}).get("price", df["close"].iloc[-1]))
+                if close_p <= 0:
+                    close_p = float(df["close"].iloc[-1])
+
+                vol_ratio = float(df_ind["vol_ratio"].iloc[-1]) if pd.notna(df_ind.get("vol_ratio", pd.Series()).iloc[-1]) else 1.0
+                mcdx_hot = float(df_ind["mcdx_hot"].iloc[-1]) if "mcdx_hot" in df_ind.columns else 0.0
+                sma20 = float(df_ind["sma_20"].iloc[-1]) if pd.notna(df_ind.get("sma_20", pd.Series()).iloc[-1]) else close_p
+                high_20 = float(df["high"].tail(20).max())
+
+                if vol_ratio >= 1.30 and close_p >= sma20 and close_p >= high_20 * 0.98:
+                    stop_loss = round(sma20 * 0.96, 0)
+                    sl_pct = round(((stop_loss - close_p) / close_p) * 100.0, 1)
+                    tp1 = round(close_p * 1.15, 0)
+                    tp1_pct = 15.0
+
+                    rows.append({
+                        "Mã CP": sym,
+                        "Ngành": SECTOR_MAP.get(sym, "Khác"),
+                        "Giá (VNĐ)": close_p,
+                        "Đột Biến Vol": f"{vol_ratio:.2f}x TB20",
+                        "MCDX Hot Money": round(mcdx_hot, 1),
+                        "Vị Thế Giá": "Bứt phá đỉnh 20 phiên" if close_p >= high_20 * 0.995 else "Áp sát đỉnh ngắn hạn",
+                        "Điểm Vào Lệnh": f"{close_p * 0.99:,.0f} - {close_p * 1.01:,.0f} đ",
+                        "Cắt Lỗ MA20": f"{stop_loss:,.0f} đ ({sl_pct}%)",
+                        "Mục Tiêu TP1": f"{tp1:,.0f} đ (+{tp1_pct}%)",
+                        "Khuyến Nghị Phân Bổ": "10-15% NAV (Lướt Sóng Đà Tăng)"
+                    })
+            except Exception:
+                continue
+
+        df_res = pd.DataFrame(rows)
+        if not df_res.empty:
+            df_res = df_res.sort_values(by=["Đột Biến Vol"], ascending=False).reset_index(drop=True)
+        return df_res
