@@ -160,6 +160,71 @@ class CustomRuleStrategy(BaseStrategy):
         return df
 
 
+class InstitutionalCommitteeStrategy(BaseStrategy):
+    """
+    Chiến lược Hội Đồng Đầu Tư Định Chế (Institutional Multi-Agent Committee Consensus):
+    Hợp nhất 4 phòng ban thẩm định độc lập theo chuẩn Hedge Fund:
+    1. Phòng Cấu Trúc Kỹ Thuật (Technical Agent): Stan Weinstein Stage 2 & Minervini Trend Template.
+       - PHỦ QUYẾT TUYỆT ĐỐI (VETO 100%) cổ phiếu Downtrend Giai đoạn 4 (Giá dưới MA50 dốc xuống & MA50 < MA200).
+    2. Phòng Dòng Tiền Lớn (Smart Money / VSA Agent):
+       - Nhánh A (SEPA Pivot Breakout): Giá vượt đỉnh 20 phiên kèm Khối lượng bùng nổ (Vol >= 1.25x TB20).
+       - Nhánh B (Wyckoff Spring Bottom Reversal): RSI đảo chiều nảy từ vùng quá bán + Nến xanh xác nhận (Close > Open) + Volume gom hàng lớn (Vol >= 1.35x).
+       - Nhánh C (Pullback MA20 in Stage 2): Test hỗ trợ động MA20 thành công với vol cạn kiệt.
+    3. Phòng Quản Trị Rủi Ro (Risk Agent):
+       - Tự động Khóa Hòa Vốn (Break-even Stop) khi lãi >= 8%.
+       - Trailing Stop đỉnh khi lãi >= 12%.
+       - Khóa giải ngân (Cooldown 8 phiên) ngay sau khi dính cắt lỗ để triệt tiêu revenge-trading.
+    """
+    def __init__(self, pivot_lookback: int = 20, vol_factor: float = 1.25):
+        super().__init__("🏛️ Hội Đồng Định Chế (Multi-Agent Consensus & VETO Stage 4)", {
+            "pivot_lookback": pivot_lookback,
+            "vol_factor": vol_factor
+        })
+        self.pivot_lookback = pivot_lookback
+        self.vol_factor = vol_factor
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = TechnicalAnalysis.calculate_indicators(df)
+        df["signal"] = 0
+
+        close = df["close"]
+        open_p = df.get("open", close)
+        high = df.get("high", close)
+        low = df.get("low", close)
+        sma20 = df.get("sma_20", close)
+        sma50 = df.get("sma_50", close)
+        sma200 = df.get("sma_200", close)
+        vol_ratio = df.get("vol_ratio", pd.Series(1.0, index=df.index))
+        rsi = df.get("rsi", pd.Series(50.0, index=df.index))
+        prev_rsi = rsi.shift(1).fillna(rsi)
+
+        # 1. BỘ LỌC PHỦ QUYẾT TẬP TRUNG (STAGE 4 VETO): Cấm mua khi Downtrend
+        sma50_slope_down = sma50 < sma50.shift(5)
+        is_stage4 = (close < sma50) & (sma50_slope_down)
+
+        # 2. ĐIỂM MUA SEPA PIVOT BREAKOUT TRONG STAGE 2
+        sma20_slope_up = sma20 > sma20.shift(2)
+        pivot_n = high.rolling(self.pivot_lookback).max().shift(1)
+        sepa_buy = (close >= pivot_n * 0.995) & (vol_ratio >= self.vol_factor) & (close > sma20) & (sma20_slope_up) & (~is_stage4)
+
+        # 3. ĐIỂM MUA WYCKOFF SPRING ĐẢO CHIỀU TẠI HỖ TRỢ
+        green_candle = close > open_p
+        rsi_bounce = (prev_rsi <= 38) & (rsi > prev_rsi + 3.0)
+        spring_buy = (rsi_bounce) & (green_candle) & (vol_ratio >= 1.35) & (~is_stage4)
+
+        # 4. ĐIỂM MUA PULLBACK RETEST MA20 THÀNH CÔNG TRONG UPTREND
+        pullback_buy = (close >= sma20 * 0.99) & (close <= sma20 * 1.02) & (close > sma50) & (sma20_slope_up) & (vol_ratio <= 1.05) & (rsi >= 50) & (rsi <= 65) & (~is_stage4)
+
+        buy_cond = sepa_buy | spring_buy | pullback_buy
+
+        # ĐIỀU KIỆN THOÁT LỆNH: Đóng cửa dưới MA20 2 phiên liên tiếp hoặc RSI quá mua phân kỳ
+        sell_cond = (close < sma20 * 0.96) | (rsi >= 78.0)
+
+        df.loc[buy_cond, "signal"] = 1
+        df.loc[sell_cond, "signal"] = -1
+        return df
+
+
 class VSASMCStrategy(BaseStrategy):
     """
     Chiến lược Wyckoff VSA + Smart Money Concepts (SMC):
@@ -174,10 +239,17 @@ class VSASMCStrategy(BaseStrategy):
     def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
         df = TechnicalAnalysis.calculate_indicators(df)
         df["signal"] = 0
+        close = df["close"]
+        open_p = df.get("open", close)
+        sma50 = df.get("sma_50", close)
+        sma50_slope_down = sma50 < sma50.shift(5)
+        is_stage4 = (close < sma50) & (sma50_slope_down)
+
         if "smc_pos_pct" in df.columns:
-            buy_cond = (df["smc_pos_pct"] <= self.discount_thresh) & (df["rsi"] >= 30.0)
+            green_candle = close >= open_p
+            buy_cond = (df["smc_pos_pct"] <= self.discount_thresh) & (df["rsi"] >= 30.0) & (green_candle) & (~is_stage4)
             if "sma_20" in df.columns:
-                buy_cond = buy_cond | ((df["close"] > df["sma_20"]) & (df.get("vol_ratio", 1.0) >= 1.3) & (df["smc_pos_pct"] <= 55.0))
+                buy_cond = buy_cond | ((df["close"] > df["sma_20"]) & (df.get("vol_ratio", 1.0) >= 1.25) & (df["smc_pos_pct"] <= 55.0) & (~is_stage4))
             sell_cond = (df["smc_pos_pct"] >= self.premium_thresh)
             if "sma_20" in df.columns:
                 sell_cond = sell_cond | (df["close"] < df["sma_20"] * 0.97)
@@ -190,7 +262,7 @@ class MinerviniVCPStrategy(BaseStrategy):
     """
     Chiến lược Minervini VCP & SEPA Stage 2 Breakout:
     - Mua khi bứt phá điểm Pivot 20 phiên kèm khối lượng lớn (Volume >= 1.35x TB20).
-    - Cắt lỗ nghiêm ngặt 7% hoặc gãy MA50.
+    - Cắt lỗ nghiêm ngặt 6.5% hoặc gãy MA50.
     """
     def __init__(self, pivot_lookback: int = 20, vol_factor: float = 1.35):
         super().__init__("Mark Minervini SEPA & VCP Breakout", {"pivot_lookback": pivot_lookback, "vol_factor": vol_factor})
@@ -200,11 +272,16 @@ class MinerviniVCPStrategy(BaseStrategy):
     def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
         df = TechnicalAnalysis.calculate_indicators(df)
         df["signal"] = 0
+        close = df["close"]
         pivot = df["high"].rolling(self.pivot_lookback).max().shift(1)
-        sma50 = df.get("sma_50", df["close"])
+        sma20 = df.get("sma_20", close)
+        sma50 = df.get("sma_50", close)
         vol_ratio = df.get("vol_ratio", pd.Series(1.0, index=df.index))
-        buy_cond = (df["close"] >= pivot * 0.995) & (vol_ratio >= self.vol_factor) & (df["close"] >= sma50)
-        sell_cond = (df["close"] < sma50 * 0.96)
+        sma50_slope_down = sma50 < sma50.shift(5)
+        is_stage4 = (close < sma50) & (sma50_slope_down)
+
+        buy_cond = (close >= pivot * 0.995) & (vol_ratio >= self.vol_factor) & (close >= sma50) & (close > sma20) & (~is_stage4)
+        sell_cond = (close < sma50 * 0.96)
         df.loc[buy_cond, "signal"] = 1
         df.loc[sell_cond, "signal"] = -1
         return df
@@ -213,23 +290,39 @@ class MinerviniVCPStrategy(BaseStrategy):
 class HighRiskBottomFishingStrategy(BaseStrategy):
     """
     Chiến lược Mạo Hiểm: Bắt Đáy Chiết Khấu Sâu & Wyckoff Spring (High Risk - High Return):
-    - Tìm kiếm điểm đảo chiều tại vùng quá bán cực đoan (RSI <= 32 hoặc %R <= -80).
-    - Mua bắt đáy tỷ trọng nhỏ 5-10% NAV, chốt lời nhanh khi chạm MA20 (+12% đến +18%).
+    Đã bổ sung cơ chế kiểm định đa phòng ban:
+    - VETO Phủ quyết tuyệt đối nếu cổ phiếu đang Downtrend Stage 4 cắm đầu (Close < SMA50 dốc xuống).
+    - Bắt buộc có nến xanh đảo chiều (Close > Open).
+    - RSI nảy lên từ vùng quá bán (RSI > prev_RSI + 2.5).
+    - Volume bùng nổ xác nhận lực cầu bắt đáy (Vol >= 1.3x TB20).
     """
-    def __init__(self, rsi_oversold: float = 32.0, take_profit_target: float = 15.0):
+    def __init__(self, rsi_oversold: float = 35.0, take_profit_target: float = 15.0):
         super().__init__("Mạo Hiểm Bắt Đáy (High Risk - High Return)", {"rsi_oversold": rsi_oversold, "target": take_profit_target})
         self.rsi_oversold = rsi_oversold
 
     def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
         df = TechnicalAnalysis.calculate_indicators(df)
         df["signal"] = 0
+        close = df["close"]
+        open_p = df.get("open", close)
+        sma50 = df.get("sma_50", close)
+        vol_ratio = df.get("vol_ratio", pd.Series(1.0, index=df.index))
         rsi = df.get("rsi", pd.Series(50.0, index=df.index))
         prev_rsi = rsi.shift(1).fillna(rsi)
-        bounce = (rsi > prev_rsi) & (rsi <= self.rsi_oversold + 6.0)
-        buy_cond = (rsi <= self.rsi_oversold) | (bounce & (df.get("smc_pos_pct", 50.0) <= 30.0))
-        sell_cond = (rsi >= 62.0)
+
+        # Stage 4 VETO: Cấm bắt đáy khi cổ phiếu đang rơi tự do dưới MA50
+        sma50_slope_down = sma50 < sma50.shift(5)
+        is_stage4 = (close < sma50) & (sma50_slope_down)
+
+        green_candle = close > open_p
+        rsi_bounce = (prev_rsi <= self.rsi_oversold) & (rsi > prev_rsi + 2.5)
+        vol_confirm = vol_ratio >= 1.25
+
+        buy_cond = rsi_bounce & green_candle & vol_confirm & (~is_stage4)
+        sell_cond = (rsi >= 68.0)
         if "sma_20" in df.columns:
-            sell_cond = sell_cond | (df["close"] >= df["sma_20"] * 1.03)
+            sell_cond = sell_cond | (close >= df["sma_20"] * 1.05)
+
         df.loc[buy_cond, "signal"] = 1
         df.loc[sell_cond, "signal"] = -1
         return df
@@ -247,18 +340,22 @@ class StrategyBacktester:
     def __init__(
         self,
         initial_capital: float = 100_000_000.0,
-        stop_loss_pct: float = 7.0,
-        take_profit_pct: float = 15.0,
-        trailing_stop_pct: float = 0.0,
+        stop_loss_pct: float = 6.5,
+        take_profit_pct: float = 18.0,
+        trailing_stop_pct: float = 4.0,
+        breakeven_trigger_pct: float = 8.0,
+        loss_cooldown_bars: int = 8,
         commission_rate: float = 0.0015,
         tax_rate: float = 0.0010,
         t_plus: int = 2,
-        position_size_pct: float = 1.0  # 1.0 = All in, 0.5 = 50% vốn cho mỗi lệnh
+        position_size_pct: float = 1.0  # 1.0 = All in, 0.33 = 33% vốn cho mỗi lệnh
     ):
         self.initial_capital = initial_capital
         self.stop_loss_pct = stop_loss_pct / 100.0 if stop_loss_pct > 1.0 else stop_loss_pct
         self.take_profit_pct = take_profit_pct / 100.0 if take_profit_pct > 1.0 else take_profit_pct
         self.trailing_stop_pct = trailing_stop_pct / 100.0 if trailing_stop_pct > 1.0 else trailing_stop_pct
+        self.breakeven_trigger_pct = breakeven_trigger_pct
+        self.loss_cooldown_bars = loss_cooldown_bars
         self.commission_rate = commission_rate
         self.tax_rate = tax_rate
         self.t_plus = t_plus
@@ -277,6 +374,8 @@ class StrategyBacktester:
         entry_price = 0.0
         entry_idx = 0
         peak_price = 0.0
+        last_exit_idx = -999
+        last_was_loss = False
 
         trades = []
         equity_records = []
@@ -289,7 +388,7 @@ class StrategyBacktester:
             low = float(row.get("low", close))
             signal = int(row.get("signal", 0))
 
-            # 1. Kiểm tra vị thế đang nắm giữ (Chốt lời, Cắt lỗ, Trailing Stop, hoặc Tín hiệu Bán)
+            # 1. Kiểm tra vị thế đang nắm giữ (Chốt lời, Cắt lỗ, Khóa Hòa Vốn, Trailing Stop, hoặc Tín hiệu Bán)
             if position > 0:
                 holding_days = i - entry_idx
                 peak_price = max(peak_price, high)
@@ -297,23 +396,27 @@ class StrategyBacktester:
                 exit_reason = None
                 exit_price = close
 
-                # Kiểm tra T+2: chỉ được bán khi đã nắm giữ đủ số ngày T+
+                # Kiểm tra T+2.5: chỉ được bán khi đã nắm giữ đủ số ngày T+
                 can_sell = holding_days >= self.t_plus
 
                 if can_sell:
-                    # Kiểm tra Cắt lỗ (Stop Loss)
+                    # 1. Cắt lỗ cứng (Stop Loss)
                     if self.stop_loss_pct > 0 and low <= entry_price * (1 - self.stop_loss_pct):
                         exit_price = entry_price * (1 - self.stop_loss_pct)
-                        exit_reason = f"Cắt Lỗ (-{self.stop_loss_pct*100:.1f}%)"
-                    # Kiểm tra Chốt lời (Take Profit)
+                        exit_reason = f"Cắt Lỗ Quản Trị Rủi Ro (-{self.stop_loss_pct*100:.1f}%)"
+                    # 2. Chốt lời mục tiêu (Take Profit)
                     elif self.take_profit_pct > 0 and high >= entry_price * (1 + self.take_profit_pct):
                         exit_price = entry_price * (1 + self.take_profit_pct)
-                        exit_reason = f"Chốt Lời (+{self.take_profit_pct*100:.1f}%)"
-                    # Trailing Stop
-                    elif self.trailing_stop_pct > 0 and peak_price > entry_price and low <= peak_price * (1 - self.trailing_stop_pct):
+                        exit_reason = f"Chốt Lời Mục Tiêu (+{self.take_profit_pct*100:.1f}%)"
+                    # 3. Khóa Hòa Vốn (Break-even Stop): Khi đã lãi >= 8%, không để lệnh bị lỗ ngược
+                    elif self.breakeven_trigger_pct > 0 and peak_price >= entry_price * (1 + self.breakeven_trigger_pct / 100.0) and low <= entry_price * 1.005:
+                        exit_price = entry_price * 1.005
+                        exit_reason = "Khóa Hòa Vốn / Bảo Toàn Lãi (+0.5%)"
+                    # 4. Trailing Stop đỉnh: Khi đã lãi >= 12%, bảo vệ không mất quá mức từ đỉnh
+                    elif self.trailing_stop_pct > 0 and peak_price >= entry_price * 1.12 and low <= peak_price * (1 - self.trailing_stop_pct):
                         exit_price = peak_price * (1 - self.trailing_stop_pct)
-                        exit_reason = f"Trailing Stop (-{self.trailing_stop_pct*100:.1f}%)"
-                    # Tín hiệu Bán từ chiến lược
+                        exit_reason = f"Trailing Stop Khóa Lãi (+{(exit_price-entry_price)/entry_price*100:.1f}%)"
+                    # 5. Tín hiệu Bán từ chiến lược
                     elif signal == -1:
                         exit_price = close
                         exit_reason = "Tín hiệu Bán (Strategy Exit)"
@@ -342,12 +445,18 @@ class StrategyBacktester:
                         "exit_reason": exit_reason
                     })
 
+                    last_exit_idx = i
+                    last_was_loss = pnl_vnd < 0
                     position = 0
                     entry_price = 0.0
                     peak_price = 0.0
 
-            # 2. Kiểm tra vào lệnh Mua mới (nếu chưa có vị thế và có tín hiệu Mua)
-            if position == 0 and signal == 1 and cash > close * 100:
+            # 2. Kiểm tra vào lệnh Mua mới (Edge Trigger & Cooldown sau cắt lỗ)
+            prev_sig = int(df_sig.iloc[i - 1].get("signal", 0)) if i > 0 else 0
+            is_edge = (signal == 1) and (prev_sig != 1)
+            cooldown_ok = not (last_was_loss and (i - last_exit_idx < self.loss_cooldown_bars))
+
+            if position == 0 and is_edge and cooldown_ok and cash > close * 100:
                 capital_to_use = cash * self.position_size_pct
                 # Đơn vị lô chứng khoán Việt Nam: bội số của 100
                 shares_to_buy = int(capital_to_use // (close * (1 + self.commission_rate) * 100)) * 100

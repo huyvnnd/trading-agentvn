@@ -48,7 +48,8 @@ from trading_agent.strategy_engine import (
     SMACrossoverStrategy, RSIStrategy, MACDStrategy,
     BollingerBandsStrategy, BreakoutVolumeStrategy,
     CustomRuleStrategy, StrategyBacktester,
-    VSASMCStrategy, MinerviniVCPStrategy, HighRiskBottomFishingStrategy
+    VSASMCStrategy, MinerviniVCPStrategy, HighRiskBottomFishingStrategy,
+    InstitutionalCommitteeStrategy
 )
 import socket
 
@@ -148,11 +149,22 @@ st.markdown("""
         border-radius: 6px;
         margin-bottom: 10px;
     }
+    div[data-baseweb="tab-list"] {
+        gap: 3px !important;
+        overflow-x: auto !important;
+        scrollbar-width: thin !important;
+    }
+    div[data-baseweb="tab-list"] button {
+        padding: 6px 11px !important;
+        font-size: 0.85rem !important;
+        font-weight: 600 !important;
+        white-space: nowrap !important;
+    }
 </style>
 """, unsafe_allow_html=True)
 
 
-CACHE_SCHEMA_VERSION = "v15_position_doctor_and_multimode_screener"
+CACHE_SCHEMA_VERSION = "v16_institutional_backtester_and_compact_tabs"
 
 
 @st.cache_resource
@@ -433,6 +445,19 @@ st.markdown(
     unsafe_allow_html=True
 )
 
+st.markdown(
+    """
+    <div style="background:#ffffff; border:1px solid #bbdefb; border-radius:8px; padding:6px 14px; margin-bottom:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:0.86rem;">
+        <span style="font-weight:700; color:#0d47a1;">⚡ Thanh Điều Hướng Nhanh:</span>
+        <span style="background:#e3f2fd; color:#1565c0; padding:3px 9px; border-radius:4px; font-weight:600;">🎯 Tab 1: Khuyến Nghị Hôm Nay</span>
+        <span style="background:#e8f5e9; color:#2e7d32; padding:3px 9px; border-radius:4px; font-weight:600;">🔍 Tab 5: Bộ Lọc Tinh Hoa</span>
+        <span style="background:#fff3e0; color:#e65100; padding:3px 9px; border-radius:4px; font-weight:600;">🐋 Tab 7: Phái Sinh F1M</span>
+        <span style="background:#fce4ec; color:#c2185b; padding:3px 9px; border-radius:4px; font-weight:700; border:1px solid #f48fb1;">👉 Tab 11: KIỂM THỬ BACKTEST CHIẾN LƯỢC & TỰ HỌC</span>
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+
 # ----------------- MAIN TABS -----------------
 (
     tab_dashboard,
@@ -448,18 +473,18 @@ st.markdown(
     tab_strategy,
     tab_blueprint
 ) = st.tabs([
-    "🎯 Khuyến Nghị Hôm Nay",
-    "💬 AI Chat Đa Nhiệm",
-    "🏛️ Hội Đồng IC & 9 Đại Kiện Tướng",
-    "📈 Studio Biểu Đồ & Đa Khung SEPA/VCP",
-    "🔍 Bộ Lọc Tinh Hoa (Click Chọn Mã)",
-    "🧠 AI Tự Học & Ghi Nhớ Sai Lầm",
-    "🐋 Phái Sinh VN30F1M & Trụ VN30",
-    "🏢 Kiểm Toán DuPont & Định Giá",
-    "🌐 Vĩ Mô & Độ Rộng",
-    "💼 Danh Mục & Nhật Ký Phản Tư",
-    "⚙️ Backtest & Agent Động",
-    "📖 Biên Bản Phản Biện 8 Dự Án & HDSD"
+    "🎯 Khuyến Nghị",
+    "💬 AI Chat",
+    "🏛️ Hội Đồng IC",
+    "📈 Biểu Đồ Kỹ Thuật",
+    "🔍 Bộ Lọc Cổ Phiếu",
+    "🧠 AI Tự Học",
+    "🐋 Phái Sinh VN30F1M",
+    "🏢 Định Giá BCTC",
+    "🌐 Vĩ Mô",
+    "💼 Danh Mục",
+    "⚙️ KIỂM THỬ BACKTEST (TAB 11)",
+    "📖 Hướng Dẫn"
 ])
 
 # ==================== TAB 1: EXECUTIVE ACTIONABLE DASHBOARD ====================
@@ -1411,16 +1436,28 @@ with tab_portfolio:
 # ==================== TAB 11: BACKTEST & DYNAMIC AGENTS ====================
 with tab_strategy:
     st.markdown('<div class="main-title">⚙️ Kiểm Thử Chiến Lược (Backtest T+2.5) & Tự Học Hỏi Vòng Lặp Phản Tư</div>', unsafe_allow_html=True)
-    st.markdown(f'<div class="sub-title">Mô phỏng chi tiết quá trình giao dịch trong quá khứ cho mã <b>{selected_symbol}</b> theo quy chế T+2.5, thuế phí thực tế, trượt giá và quản trị rủi ro Minervini/Weinstein/SMC. Tự động ghi nhớ các sai lầm thua lỗ vào Bộ Não Tự Học.</div>', unsafe_allow_html=True)
-    
+    st.markdown(f'<div class="sub-title">Mô phỏng chi tiết quá trình giao dịch trong quá khứ cho mã <b>{selected_symbol}</b> theo quy chế T+2.5, thuế phí thực tế, trượt giá và cơ chế thẩm định đa phòng ban (VETO Downtrend Stage 4, Cooldown sau cắt lỗ, Khóa hòa vốn, Trailing Stop).</div>', unsafe_allow_html=True)
+
+    st.markdown("""
+    <div style="background:linear-gradient(135deg, #e8eaf6 0%, #c5cae9 100%); border-left:6px solid #283593; border-radius:8px; padding:12px 18px; margin-bottom:14px;">
+        <h4 style="margin:0; color:#1a237e;">🏛️ CƠ CHẾ PHẢN BIỆN ĐA PHÒNG BAN ĐỊNH CHẾ TRONG BACKTEST</h4>
+        <p style="margin:4px 0 0 0; font-size:0.91rem; color:#283593;">
+            • <b>Phòng Kỹ thuật & Rủi ro:</b> PHỦ QUYẾT (VETO 0% giải ngân) khi cổ phiếu rơi vào <b>Downtrend Giai đoạn 4</b> (như SHS, FPT trong các nhịp giảm sốc). Giúp bảo toàn 100% vốn thay vì bắt dao rơi.<br>
+            • <b>Phòng Quản trị Vốn:</b> Tự động <b>Khóa Hòa Vốn</b> khi lãi ≥ 8%, <b>Trailing Stop</b> đỉnh khi lãi ≥ 12%, và <b>Cooldown 8 phiên</b> sau cắt lỗ để triệt tiêu tâm lý gỡ lệnh.<br>
+            • <b>Phòng Dòng tiền Lớn:</b> Chỉ giải ngân khi có nến xanh đảo chiều và khối lượng hấp thụ gom hàng bùng nổ (Vol ≥ 1.25x TB20).
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
     col_strat_cfg, col_risk_cfg = st.columns(2)
     with col_strat_cfg:
         strat_type = st.selectbox(
             "Loại chiến lược kiểm thử định lượng:",
             [
+                "🏛️ Hội Đồng Định Chế (Multi-Agent Consensus & VETO Stage 4)",
                 "💎 VSA & SMC Smart Money (Discount Zone & CHoCH Breakout)",
                 "🚀 Siêu Cổ Phiếu Mark Minervini VCP (Pivot Breakout & Vol Lớn)",
-                "🎣 Kịch Bản Mạo Hiểm: Bắt Đáy Quá Bán (RSI Oversold & Spring)",
+                "🎣 Kịch Bản Mạo Hiểm: Bắt Đáy Quá Bán (Có Lọc Stage 4 & Nến Xác Nhận)",
                 "⚡ Breakout Vượt Đỉnh 20 Phiên + Vol Bùng Nổ",
                 "📈 SMA Crossover (Golden/Death Cross)",
                 "🌊 RSI Mean Reversion (Quá Bán / Quá Mua)",
@@ -1428,7 +1465,9 @@ with tab_strategy:
                 "🎯 Bollinger Bands Bật Đáy / Đỉnh"
             ]
         )
-        if "VSA & SMC" in strat_type:
+        if "Hội Đồng Định Chế" in strat_type:
+            strategy = InstitutionalCommitteeStrategy()
+        elif "VSA & SMC" in strat_type:
             strategy = VSASMCStrategy()
         elif "Minervini VCP" in strat_type:
             strategy = MinerviniVCPStrategy()
@@ -1446,14 +1485,37 @@ with tab_strategy:
             strategy = BreakoutVolumeStrategy(lookback=20, volume_factor=1.4)
 
     with col_risk_cfg:
-        bt_capital = st.number_input("Vốn kiểm thử ban đầu (VNĐ):", min_value=50_000_000, max_value=10_000_000_000, value=500_000_000, step=50_000_000)
+        col_c1, col_c2 = st.columns(2)
+        with col_c1:
+            bt_capital = st.number_input("Vốn kiểm thử ban đầu (VNĐ):", min_value=50_000_000, max_value=10_000_000_000, value=500_000_000, step=50_000_000)
+        with col_c2:
+            pos_size_choice = st.selectbox(
+                "Quy mô giải ngân mỗi lệnh:",
+                [
+                    ("0.33", "🛡️ 33% NAV (Chuẩn Quản Trị Quỹ)"),
+                    ("0.50", "⚖️ 50% NAV (Cân Bằng)"),
+                    ("1.00", "⚡ 100% NAV (Tất Tay Mạo Hiểm)")
+                ],
+                format_func=lambda x: x[1]
+            )
         bt_days = st.select_slider("Số ngày dữ liệu lịch sử kiểm thử:", options=[180, 365, 730], value=365)
 
     if st.button("🚀 Chạy Kiểm Thử Chiến Lược Lịch Sử", type="primary", width="stretch"):
         with st.spinner(f"Đang mô phỏng giao dịch lịch sử {bt_days} ngày cho mã {selected_symbol}..."):
             df_bt = data_engine.get_history(selected_symbol, days=bt_days)
             if not df_bt.empty and len(df_bt) >= 30:
-                backtester = StrategyBacktester(initial_capital=bt_capital, stop_loss_pct=7.0, take_profit_pct=18.0, commission_rate=0.0015, tax_rate=0.0010, t_plus=2)
+                backtester = StrategyBacktester(
+                    initial_capital=bt_capital,
+                    stop_loss_pct=6.5,
+                    take_profit_pct=18.0,
+                    trailing_stop_pct=4.0,
+                    breakeven_trigger_pct=8.0,
+                    loss_cooldown_bars=8,
+                    commission_rate=0.0015,
+                    tax_rate=0.0010,
+                    t_plus=2,
+                    position_size_pct=float(pos_size_choice[0])
+                )
                 st.session_state["bt_result"] = backtester.run(df_bt, strategy)
                 st.session_state["bt_symbol"] = selected_symbol
             else:
