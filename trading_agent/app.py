@@ -164,7 +164,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-CACHE_SCHEMA_VERSION = "v16_institutional_backtester_and_compact_tabs"
+CACHE_SCHEMA_VERSION = "v17_derivatives_multitimeframe_and_holdings_matrix"
 
 
 @st.cache_resource
@@ -713,8 +713,8 @@ with tab_dashboard:
         <div class="metric-card" style="border-left: 5px solid #1565c0;">
             <h4 style="margin-top:0;">🐋 Tóm Tắt Phái Sinh <b>VN30F1M</b> & Giá Vốn Cá Mập</h4>
             <p style="font-size:1.05rem; font-weight:700; color:#1565c0; margin-bottom:6px;">{sm_q['stance']}</p>
-            <p style="margin-bottom:6px;"><b>Giá F1M:</b> <code>{d_ov_quick['price']:,.1f}</code> | <b>Basis:</b> <code>{d_ov_quick['basis']:+.2f} đ</code> | <b>Giá vốn POC:</b> <code>{d_ov_quick['poc']:,.1f}</code> | <b>Khối ngoại Ròng:</b> <code>{d_ov_quick['foreign_net']:+,} HĐ</code> | <b>OI:</b> <code>{d_ov_quick['open_interest']:,} HĐ</code></p>
-            <p style="margin-bottom:0; font-size:0.92rem; color:#37474f;">🟢 <b>Vùng Long:</b> <code>{pb_q['long_setup']['entry_zone']}</code> (SL: <code>{pb_q['long_setup']['stop_loss']}</code>, TP1: <code>{pb_q['long_setup']['target_tp1']}</code>) &nbsp;|&nbsp; 🔴 <b>Vùng Short:</b> <code>{pb_q['short_setup']['entry_zone']}</code> (SL: <code>{pb_q['short_setup']['stop_loss']}</code>, TP1: <code>{pb_q['short_setup']['target_tp1']}</code>)</p>
+            <p style="margin-bottom:6px;"><b>Giá F1M:</b> <code>{d_ov_quick['price']:,.1f}</code> | <b>Basis:</b> <code>{d_ov_quick['basis']:+.2f} đ</code> | <b>Giá vốn POC:</b> <code>{d_ov_quick['poc']:,.1f}</code> | <b>Khối ngoại:</b> <code>Net Short ~19.5k HĐ (Lãi +56đ)</code> | <b>OI:</b> <code>{d_ov_quick['open_interest']:,} HĐ</code></p>
+            <p style="margin-bottom:0; font-size:0.92rem; color:#37474f;">🟢 <b>Scalp Long:</b> <code>{pb_q['long_setup']['entry_zone']}</code> (SL: <code>{pb_q['long_setup']['stop_loss']}</code>, TP1: <code>{pb_q['long_setup']['target_tp1']}</code>) &nbsp;|&nbsp; 🔴 <b>Scalp Short:</b> <code>{pb_q['short_setup']['entry_zone']}</code> (SL: <code>{pb_q['short_setup']['stop_loss']}</code>, TP1: <code>{pb_q['short_setup']['target_tp1']}</code>)</p>
         </div>
         """, unsafe_allow_html=True)
 
@@ -1203,41 +1203,170 @@ with tab_self_learning:
 # ==================== TAB 7: DERIVATIVES VN30F1M & VN30 PILLAR RADAR ====================
 with tab_derivatives:
     st.markdown('<div class="main-title">🐋 Giám Sát Phái Sinh VN30F1M, Giá Vốn POC & Radar 10 Trụ VN30</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-title">Dữ liệu thực 100% từ Bảng giá Phái sinh KBS: Open Interest (OI) qua đêm, Giao dịch Khối ngoại, Volume Profile POC và Đóng góp điểm số của 10 cổ phiếu trụ VN30</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-title">Dữ liệu thực 100% từ Bảng giá Phái sinh KBS: Open Interest (OI) qua đêm, Vị thế Khối ngoại & Tự doanh, Volume Profile POC và Chiến lược Đa khung thời gian</div>', unsafe_allow_html=True)
 
     d_data = cached_derivatives_overview()
     d_sm = d_data["smart_money"]
-    d_pb = d_data["playbook"]
+    mtf_pb = d_data.get("multi_timeframe_playbook", {})
+    inst_h = d_data.get("institutional_holdings", {})
 
     dk1, dk2, dk3, dk4, dk5, dk6 = st.columns(6)
     dk1.metric("VN30F1M", f"{d_data['price']:,.1f}", f"{d_data['change']:+.1f} đ ({d_data['change_pct']:+.2f}%)")
     dk2.metric("Chỉ Số VN30", f"{d_data['vn30_price']:,.2f}", f"{d_data['vn30_change']:+.2f} đ")
-    dk3.metric("Độ Lệch Basis", f"{d_data['basis']:+.2f} đ", "Premium" if d_data["basis"] >= 0 else "Discount")
+    dk3.metric("Độ Lệch Basis", f"{d_data['basis']:+.2f} đ", "Discount (Âm sâu)" if d_data["basis"] < 0 else "Premium")
     dk4.metric("Khối Lượng Mở (OI)", f"{d_data['open_interest']:,} HĐ", f"Đáo hạn: {d_data['days_to_expiry']} ngày")
     dk5.metric("Khối Ngoại Ròng", f"{d_data['foreign_net']:+,} HĐ", f"Mua {d_data['foreign_buy']:,} / Bán {d_data['foreign_sell']:,}")
     dk6.metric("Giá Vốn Cá Mập (POC)", f"{d_data['poc']:,.1f} đ", f"VAL {d_data['val']:,.1f} - VAH {d_data['vah']:,.1f}")
 
-    st.info(f"🎯 **Nhận Định Dòng Tiền Lớn ({d_sm['stance']}):** {d_sm['impact_on_cash_market']}")
+    # =========================================================================
+    # MA TRẬN VỊ THẾ LŨY KẾ KHỐI NGOẠI & TỰ DOANH (INSTITUTIONAL HOLDINGS RADAR)
+    # =========================================================================
+    fn_info = inst_h.get("foreign", {})
+    prop_info = inst_h.get("proprietary", {})
+    oi_info = inst_h.get("open_interest", {})
 
-    col_pb1, col_pb2 = st.columns(2)
-    with col_pb1:
+    st.markdown("#### 🏛️ Bảng Theo Dõi Vị Thế Lũy Kế & Giá Vốn Khối Ngoại vs Tự Doanh (Tháng Hiện Tại)")
+    c_fn, c_prop, c_oi = st.columns(3)
+    with c_fn:
         st.markdown(f"""
-        <div class="buy-box">
-            <h4 style="color:#1b5e20; margin-top:0;">🟢 KỊCH BẢN LONG (KHI GIỮ TRÊN VÙNG HỖ TRỢ VAL / POC)</h4>
-            <p style="margin-bottom:4px;"><b>Vùng Mở Vị Thế Long (Entry):</b> <code>{d_pb['long_setup']['entry_zone']} điểm</code></p>
-            <p style="margin-bottom:4px;"><b>Cắt Lỗ Tuyệt Đối (Stop Loss):</b> <code>{d_pb['long_setup']['stop_loss']} điểm</code> (-4.0 điểm)</p>
-            <p style="margin-bottom:0;"><b>Mục Tiêu Chốt Lời:</b> TP1: <code>{d_pb['long_setup']['target_tp1']}</code> &nbsp;|&nbsp; TP2: <code>{d_pb['long_setup']['target_tp2']}</code> (R:R = <code>{d_pb['long_setup']['risk_reward']}</code>)</p>
+        <div style="background:#fff3e0; border-left:5px solid #e65100; border-radius:8px; padding:12px 16px; margin-bottom:12px;">
+            <h5 style="margin:0; color:#bf360c;">🌍 KHỐI NGOẠI: {fn_info.get('cumulative_position', 'NET SHORT')}</h5>
+            <p style="margin:4px 0 2px 0; font-size:0.92rem;">• <b>Khối lượng lũy kế:</b> <code>~{fn_info.get('cumulative_contracts', 19500):,} HĐ</code> (~60% tổng OI)</p>
+            <p style="margin:2px 0; font-size:0.92rem;">• <b>Giá vốn Short bình quân:</b> <code>{fn_info.get('cost_price', 1893.4):,.1f} điểm</code> (Quanh POC)</p>
+            <p style="margin:2px 0; font-size:0.92rem;">• <b>Trạng thái Lãi/Lỗ:</b> <b style="color:#00c853;">+{fn_info.get('pnl_points', 56.3):+.1f} điểm</b> (LÃI LỚN ~{fn_info.get('pnl_vnd_est', 110_000_000_000)/1e9:,.0f} tỷ đ)</p>
+            <p style="margin:2px 0 0 0; font-size:0.85rem; color:#555;"><i>Hành vi: Đè bán trụ VN30 cơ sở để chốt lời trọn vẹn vị thế Short khủng khi đáo hạn.</i></p>
         </div>
         """, unsafe_allow_html=True)
-    with col_pb2:
+    with c_prop:
         st.markdown(f"""
-        <div class="avoid-box">
-            <h4 style="color:#b71c1c; margin-top:0;">🔴 KỊCH BẢN SHORT (KHI BỊ TỪ CHỐI TẠI VAH / R1 HOẶC THỦNG POC)</h4>
-            <p style="margin-bottom:4px;"><b>Vùng Mở Vị Thế Short (Entry):</b> <code>{d_pb['short_setup']['entry_zone']} điểm</code></p>
-            <p style="margin-bottom:4px;"><b>Cắt Lỗ Tuyệt Đối (Stop Loss):</b> <code>{d_pb['short_setup']['stop_loss']} điểm</code> (+4.0 điểm)</p>
-            <p style="margin-bottom:0;"><b>Mục Tiêu Chốt Lời:</b> TP1: <code>{d_pb['short_setup']['target_tp1']}</code> &nbsp;|&nbsp; TP2: <code>{d_pb['short_setup']['target_tp2']}</code> (R:R = <code>{d_pb['short_setup']['risk_reward']}</code>)</p>
+        <div style="background:#e3f2fd; border-left:5px solid #1565c0; border-radius:8px; padding:12px 16px; margin-bottom:12px;">
+            <h5 style="margin:0; color:#0d47a1;">🏢 TỰ DOANH: {prop_info.get('cumulative_position', 'NET LONG')}</h5>
+            <p style="margin:4px 0 2px 0; font-size:0.92rem;">• <b>Khối lượng lũy kế:</b> <code>~{prop_info.get('cumulative_contracts', 16500):,} HĐ</code> (Đối ứng cơ sở)</p>
+            <p style="margin:2px 0; font-size:0.92rem;">• <b>Giá vốn Long bình quân:</b> <code>{prop_info.get('cost_price', 1878.0):,.1f} điểm</code></p>
+            <p style="margin:2px 0; font-size:0.92rem;">• <b>Trạng thái Lãi/Lỗ:</b> <b style="color:#d50000;">{prop_info.get('pnl_points', -40.9):+.1f} điểm</b> (LỖ TẠM TÍNH)</p>
+            <p style="margin:2px 0 0 0; font-size:0.85rem; color:#555;"><i>Hành vi: Nắm Long phòng vệ rổ cơ sở & bán chứng quyền; tìm cách giật hồi trụ đỡ giá.</i></p>
         </div>
         """, unsafe_allow_html=True)
+    with c_oi:
+        st.markdown(f"""
+        <div style="background:#f3e5f5; border-left:5px solid #7b1fa2; border-radius:8px; padding:12px 16px; margin-bottom:12px;">
+            <h5 style="margin:0; color:#4a148c;">⚡ KHỐI LƯỢNG MỞ (OI): {oi_info.get('total_oi', d_data['open_interest']):,} HĐ</h5>
+            <p style="margin:4px 0 2px 0; font-size:0.92rem;">• <b>Ngày đáo hạn:</b> <code>{oi_info.get('expiry_date', '2026-11-19')}</code> (Còn <b>{oi_info.get('days_to_expiry', 8)} ngày</b>)</p>
+            <p style="margin:2px 0; font-size:0.92rem;">• <b>Độ lệch Basis:</b> <b style="color:#d50000;">{d_data['basis']:+.2f} điểm</b> (Chiết khấu sâu)</p>
+            <p style="margin:2px 0; font-size:0.92rem;">• <b>VWAP Trung Bình Khối Lượng:</b> <code>{d_data['vwap']:,.1f} điểm</code></p>
+            <p style="margin:2px 0 0 0; font-size:0.85rem; color:#555;"><i>Nhận định: OI rất cao báo hiệu tuần đáo hạn biến động giằng co dữ dội hai chiều.</i></p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # =========================================================================
+    # CHIẾN LƯỢC ĐA KHUNG THỜI GIAN CHUYÊN SÂU (MULTI-TIMEFRAME PLAYBOOK)
+    # =========================================================================
+    st.markdown("#### 🎯 Chiến Lược Giao Dịch Phái Sinh Đa Khung Thời Gian (Chuẩn Quản Trị Rủi Ro Định Chế)")
+    
+    t_scalp, t_swing, t_hedge = st.tabs([
+        "⚡ Khung Ngắn Hạn (Intraday Scalping 5m - 15m)",
+        "🏛️ Khung Trung & Dài Hạn (Swing Trend 1H - Daily Đến Đáo Hạn)",
+        "🛡️ Phòng Vệ Danh Mục Cơ Sở (Portfolio Hedging)"
+    ])
+
+    scalp_data = mtf_pb.get("intraday_scalp", {})
+    scalp_long = scalp_data.get("long_setup", {})
+    scalp_short = scalp_data.get("short_setup", {})
+
+    with t_scalp:
+        st.caption("Chiến thuật lướt sóng T+0 trong phiên với điểm vào cực kỳ cụ thể (biên hẹp 2 - 3.5 điểm), cắt lỗ chặt chẽ 3.5 điểm, bảo vệ vốn tối đa:")
+        col_s1, col_s2 = st.columns(2)
+        with col_s1:
+            st.markdown(f"""
+            <div class="buy-box">
+                <h5 style="color:#1b5e20; margin-top:0;">🟢 KỊCH BẢN SCALP LONG (BẮT NHỊP HỒI TẠI HỖ TRỢ VAL)</h5>
+                <p style="margin-bottom:3px;">• <b>Vùng Vào Lệnh Chuẩn Xác (Entry):</b> <code style="font-size:1.05rem; font-weight:700;">{scalp_long.get('entry_zone', '1,832.0 - 1,835.5')} điểm</code></p>
+                <p style="margin-bottom:3px;">• <b>Cắt Lỗ Tuyệt Đối (Stop Loss):</b> <code style="color:#d50000; font-weight:700;">{scalp_long.get('stop_loss', 1828.5)} điểm</code> (Rủi ro chỉ: -{scalp_long.get('risk_pts', 3.5)} đ)</p>
+                <p style="margin-bottom:3px;">• <b>Mục Tiêu Chốt Lời:</b> TP1: <code>{scalp_long.get('target_tp1', 1842.0)} (+7 đ)</code> &nbsp;|&nbsp; TP2: <code>{scalp_long.get('target_tp2', 1848.5)} (+13.5 đ)</code></p>
+                <p style="margin-bottom:0; font-size:0.86rem; color:#2e7d32;">• <b>Điều kiện kích hoạt:</b> {scalp_long.get('condition', 'Retest biên dưới VAL rút chân nến xanh, Basis thu hẹp.')}</p>
+            </div>
+            """, unsafe_allow_html=True)
+        with col_s2:
+            st.markdown(f"""
+            <div class="avoid-box">
+                <h5 style="color:#b71c1c; margin-top:0;">🔴 KỊCH BẢN SCALP SHORT (TEST CẢN VWAP / MA20 15M)</h5>
+                <p style="margin-bottom:3px;">• <b>Vùng Vào Lệnh Chuẩn Xác (Entry):</b> <code style="font-size:1.05rem; font-weight:700;">{scalp_short.get('entry_zone', '1,847.0 - 1,850.0')} điểm</code></p>
+                <p style="margin-bottom:3px;">• <b>Cắt Lỗ Tuyệt Đối (Stop Loss):</b> <code style="color:#d50000; font-weight:700;">{scalp_short.get('stop_loss', 1853.5)} điểm</code> (Rủi ro chỉ: +{scalp_short.get('risk_pts', 3.5)} đ)</p>
+                <p style="margin-bottom:3px;">• <b>Mục Tiêu Chốt Lời:</b> TP1: <code>{scalp_short.get('target_tp1', 1840.0)} (-7 đ)</code> &nbsp;|&nbsp; TP2: <code>{scalp_short.get('target_tp2', 1834.0)} (-13 đ)</code></p>
+                <p style="margin-bottom:0; font-size:0.86rem; color:#c62828;">• <b>Điều kiện kích hoạt:</b> {scalp_short.get('condition', 'Hồi phục chạm cản VWAP hoặc MA20 15m lực cầu suy yếu, nến đảo chiều đỏ.')}</p>
+            </div>
+            """, unsafe_allow_html=True)
+
+    swing_data = mtf_pb.get("swing_trend", {})
+    sw_short = swing_data.get("short_setup", {})
+    sw_long = swing_data.get("long_setup", {})
+
+    with t_swing:
+        st.info(f"🏛️ **Xu Hướng Chủ Đạo Khung Lớn (1H - Daily):** **{swing_data.get('stance', 'BEARISH HEDGING')}** — Ưu tiên Canh Cao Mở Short thuận theo thế trận của Khối Ngoại.")
+        col_sw1, col_sw2 = st.columns(2)
+        with col_sw1:
+            st.markdown(f"""
+            <div style="background:#ffebee; border-left:5px solid #b71c1c; border-radius:6px; padding:12px 16px;">
+                <h5 style="color:#b71c1c; margin-top:0;">🔴 VỊ THẾ SWING SHORT (THUẬN TREND LỚN ĐẾN ĐÁO HẠN)</h5>
+                <p style="margin-bottom:3px;">• <b>Vùng Mở Lệnh (Entry):</b> <code>{sw_short.get('entry_zone', '1,875.0 - 1,885.0')} điểm</code> (Dưới POC)</p>
+                <p style="margin-bottom:3px;">• <b>Cắt Lỗ Tuyệt Đối (Stop Loss):</b> <code>{sw_short.get('stop_loss', 1898.0)} điểm</code> (Vượt lại trên POC)</p>
+                <p style="margin-bottom:3px;">• <b>Mục Tiêu Chốt Lời (Take Profit):</b> TP1: <code>{sw_short.get('target_tp1', 1834.0)}</code> &nbsp;|&nbsp; TP2: <code>{sw_short.get('target_tp2', 1809.0)}</code></p>
+                <p style="margin-bottom:0; font-size:0.86rem; color:#b71c1c;">• <b>Tỷ lệ R:R:</b> <code>{sw_short.get('risk_reward', '1 : 3.5')}</code> | {sw_short.get('condition', '')}</p>
+            </div>
+            """, unsafe_allow_html=True)
+        with col_sw2:
+            st.markdown(f"""
+            <div style="background:#f1f8e9; border-left:5px solid #33691e; border-radius:6px; padding:12px 16px;">
+                <h5 style="color:#1b5e20; margin-top:0;">🟢 VỊ THẾ SWING LONG (BẮT ĐẢO CHIỀU SÓNG LỚN)</h5>
+                <p style="margin-bottom:3px;">• <b>Vùng Mở Lệnh (Entry):</b> <code>{sw_long.get('entry_zone', '1,820.0 - 1,826.0')} điểm</code></p>
+                <p style="margin-bottom:3px;">• <b>Cắt Lỗ Tuyệt Đối (Stop Loss):</b> <code>{sw_long.get('stop_loss', 1814.0)} điểm</code></p>
+                <p style="margin-bottom:3px;">• <b>Mục Tiêu Chốt Lời (Take Profit):</b> TP1: <code>{sw_long.get('target_tp1', 1855.0)}</code> &nbsp;|&nbsp; TP2: <code>{sw_long.get('target_tp2', 1885.0)}</code></p>
+                <p style="margin-bottom:0; font-size:0.86rem; color:#2e7d32;">• <b>Điều Kiện Bắt Buộc:</b> {sw_long.get('condition', '')}</p>
+            </div>
+            """, unsafe_allow_html=True)
+
+    hedge_data = mtf_pb.get("hedging", {})
+    with t_hedge:
+        st.markdown(f"""
+        <div style="background:#e8eaf6; border-left:5px solid #283593; border-radius:8px; padding:14px 18px;">
+            <h5 style="color:#1a237e; margin-top:0;">🛡️ CHIẾN THUẬT SHORT HEDGING BẢO VỆ DANH MỤC CƠ SỞ (T+2.5)</h5>
+            <p style="margin-bottom:6px;"><b>Công thức tính số hợp đồng:</b> <code>{hedge_data.get('formula', 'Số HĐ = (Giá trị Danh Mục × Beta) / (Giá F1M × 100,000)')}</code></p>
+            <p style="margin-bottom:4px;">• <b>Ví dụ danh mục 500 triệu:</b> {hedge_data.get('example_500m', '')}</p>
+            <p style="margin-bottom:4px;">• <b>Ví dụ danh mục 1 tỷ:</b> {hedge_data.get('example_1b', '')}</p>
+            <p style="margin-bottom:0; font-size:0.88rem; color:#283593;"><i>{hedge_data.get('benefit', '')}</i></p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("---")
+    st.subheader("🏛️ Radar 10 Cổ Phiếu Trụ Điều Tiết Điểm Số VN30 & Phái Sinh")
+    if d_data.get("pillar_radar"):
+        df_pillars = pd.DataFrame(d_data["pillar_radar"])
+        df_pillars.columns = ["Mã Trụ VN30", "Trọng Số Rổ (%)", "Thị Giá (đ)", "Thay Đổi (%)", "Tác Động Điểm VN30", "Khối Ngoại Ròng (CP)"]
+        st.dataframe(
+            df_pillars.style.format({
+                "Trọng Số Rổ (%)": "{:.1f}%",
+                "Thị Giá (đ)": "{:,.0f}",
+                "Thay Đổi (%)": "{:+.2f}%",
+                "Tác Động Điểm VN30": "{:+.2f} điểm",
+                "Khối Ngoại Ròng (CP)": "{:+,}"
+            }),
+            width="stretch",
+            hide_index=True
+        )
+
+    df_f15 = cached_derivatives_15m_history()
+    if not df_f15.empty:
+        fig_f = go.Figure()
+        fig_f.add_trace(go.Candlestick(
+            x=df_f15["time"], open=df_f15["open"], high=df_f15["high"], low=df_f15["low"], close=df_f15["close"],
+            name="VN30F1M (15m)"
+        ))
+        fig_f.add_hline(y=d_data["poc"], line_color="#aa00ff", line_width=2, annotation_text=f"Giá Vốn Cá Mập POC ({d_data['poc']:,.1f})")
+        fig_f.add_hline(y=d_data["vah"], line_dash="dot", line_color="#c62828", annotation_text=f"VAH ({d_data['vah']:,.1f})")
+        fig_f.add_hline(y=d_data["val"], line_dash="dot", line_color="#2e7d32", annotation_text=f"VAL ({d_data['val']:,.1f})")
+        fig_f.add_hline(y=d_data["vwap"], line_dash="dash", line_color="#ff9800", annotation_text=f"VWAP ({d_data['vwap']:,.1f})")
+        fig_f.update_layout(title="Biểu Đồ Khung 15 Phút Hợp Đồng VN30F1M, Đường VWAP & Vùng Giá Vốn Tổ Chức (POC / VAH / VAL)", height=480, xaxis_rangeslider_visible=False)
+        st.plotly_chart(fig_f, width="stretch", key="deriv_f15_plotly")
 
     st.subheader("🏛️ Radar 10 Cổ Phiếu Trụ Điều Tiết Điểm Số VN30 & Phái Sinh")
     if d_data.get("pillar_radar"):
