@@ -22,12 +22,30 @@ class CIOAgent:
     _audit_cache = {}      # symbol -> (timestamp, audit_dict)
     _decision_cache = {}   # symbol -> (timestamp, decision_dict)
 
-    def __init__(self, debate_engine: DebateEngine = None, self_learning: SelfLearningEngine = None):
+    def __init__(self, debate_engine: DebateEngine = None, self_learning: SelfLearningEngine = None, portfolio_manager=None):
         self.debate_engine = debate_engine or DebateEngine()
         self.self_learning = self_learning or SelfLearningEngine()
+        self.portfolio_manager = portfolio_manager
         self.finhay = FinhayBridge()
         self.risk_kernel = RiskKernel()
         self.memory_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "reflection_memory.json"))
+
+    def _nav_for_sizing(self, current_prices: dict = None) -> float:
+        pm = getattr(self, "portfolio_manager", None)
+        if pm is not None:
+            try:
+                nav = float(pm.get_summary(current_prices or {}).get("total_assets", 0) or 0)
+                if nav > 0:
+                    return nav
+            except Exception:
+                pass
+            try:
+                nav = float(getattr(pm, "cash", 0) or 0)
+                if nav > 0:
+                    return nav
+            except Exception:
+                pass
+        return 1_000_000_000.0
 
     def cross_audit_departmental_consensus(self, symbol: str, meeting: dict = None) -> dict:
         """
@@ -373,7 +391,7 @@ class CIOAgent:
             conviction_score = min(10, 7 + (1 if sepa.get("sepa_score", 0) >= 7 else 0) + (1 if bull_count >= 5 else 0) + (1 if mos_pct >= 10 else 0))
             rec_nav = finrl.get("recommended_nav_pct", 20.0)
             allocation_pct = int(min(macro["recommended_allocation"]["equity_pct"] // 3, max(15, round(rec_nav))))
-            lot100_shares = int((1_000_000_000 * (allocation_pct / 100.0)) // max(tech.get("current_price", 10000), 1000) // 100) * 100
+            lot100_shares = int((self._nav_for_sizing({symbol: tech.get("current_price", 0)}) * (allocation_pct / 100.0)) // max(tech.get("current_price", 10000), 1000) // 100) * 100
             action_plan = (
                 f"Hội đồng Đầu tư đồng thuận cao ({bull_count}/9 Đại kiện tướng ủng hộ, CANSLIM {canslim_score}/100 - Hạng {canslim.get('canslim_grade', 'B')}, "
                 f"SEPA {sepa.get('sepa_score', 0)}/8, RS Rating {rs_info.get('rs_rating', 50)}/99). "
@@ -391,7 +409,7 @@ class CIOAgent:
             decision_color = "#66bb6a"
             conviction_score = 6
             allocation_pct = 12
-            lot100_shares = int((1_000_000_000 * (allocation_pct / 100.0)) // max(tech.get("current_price", 10000), 1000) // 100) * 100
+            lot100_shares = int((self._nav_for_sizing({symbol: tech.get("current_price", 0)}) * (allocation_pct / 100.0)) // max(tech.get("current_price", 10000), 1000) // 100) * 100
             action_plan = (
                 f"Hội đồng Đầu tư phê duyệt giải ngân thăm dò có điều kiện ({bull_count}/9 Đại kiện tướng tích cực, CANSLIM {canslim_score}/100, "
                 f"R:R = {trade_p.get('risk_reward_ratio', 2.5):.2f} : 1). "

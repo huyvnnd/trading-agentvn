@@ -31,7 +31,7 @@ import pandas as pd
 from trading_agent.data_engine import DataEngine, SECTOR_MAP
 from trading_agent.order_flow_engine import OrderFlowEngine
 from trading_agent.portfolio import PortfolioManager
-from trading_agent.quant_engine import QuantEngine
+from trading_agent.quant_engine import QuantEngine, canonical_weinstein_stage
 from trading_agent.risk_kernel import RiskKernel, TradeIntent
 from trading_agent.technical_analysis import TechnicalAnalysis
 from trading_agent.vsa_smc_screener import INSTITUTIONAL_LIQUID_UNIVERSE
@@ -109,10 +109,12 @@ class AutonomousHedgeFund:
         rsi = float(last.get("rsi", 50.0))
         vol_r = float(last.get("vol_ratio", 1.0))
 
-        # 1. Weinstein Stage
-        is_stage4 = (close < sma50 and close < sma200) or (close < sma50 * 0.96 and sma50 < sma200)
-        is_stage2 = (close > sma20) and (close > sma50) and (sma50 >= sma200 * 0.98)
-        stage = 4 if is_stage4 else (2 if is_stage2 else 1)
+        # 1. Weinstein Stage (canonical, mirrors StockScreener)
+        _prev_close = float(ind["close"].iloc[-2]) if len(ind) >= 2 else close
+        _d_rsi = rsi - float(ind["rsi"].iloc[-2]) if len(ind) >= 2 and "rsi" in ind else 0.0
+        stage = canonical_weinstein_stage(close, sma50, sma200, sma20=sma20, prev_close=_prev_close, d_rsi=_d_rsi)
+        is_stage4 = stage == 4
+        is_stage2 = stage == 2
 
         # 2. RS vs VN-Index (60 phiên)
         rs_60 = 0.0

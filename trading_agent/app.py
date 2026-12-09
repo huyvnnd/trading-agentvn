@@ -208,7 +208,7 @@ def get_institutional_engines(schema_ver: str = CACHE_SCHEMA_VERSION):
     fa = FundamentalAgent(data_engine=de)
     tsa = TechnicalStructureAgent(data_engine=de)
     sle = ag.self_learning
-    cio = CIOAgent(debate_engine=ag.debate_engine, self_learning=sle)
+    cio = CIOAgent(debate_engine=ag.debate_engine, self_learning=sle, portfolio_manager=pm)
     dam = DynamicAgentManager()
     vss = VSASMCScreener(de)
     da = DerivativesAgent(data_engine=de)
@@ -1721,11 +1721,15 @@ def render_institutional_fund_dashboard():
     st.markdown("### 🏛️ HỘI ĐỒNG THẨM ĐỊNH QUỸ ĐẦU TƯ ĐA TẦNG (INSTITUTIONAL COMMITTEE)")
 
     st_regime = manager.macro_agent.analyze_market_regime()
+    _alloc = st_regime.get("recommended_allocation") or {}
+    _breadth = st_regime.get("breadth")
+    if _breadth is None:
+        _breadth = (st_regime.get("domestic_data") or {}).get("breadth", 0) or 0
     rm1, rm2, rm3, rm4 = st.columns(4)
-    rm1.metric("Vị Thế Vĩ Mô", st_regime['regime'])
-    rm2.metric("Độ Rộng (Breadth)", f"{st_regime['breadth']*100:.1f}%")
-    rm3.metric("Tâm Lý (Sentiment)", st_regime['sentiment'])
-    rm4.metric("NAV Khuyên Dùng", f"{st_regime['max_equity_pct']}%")
+    rm1.metric("Vị Thế Vĩ Mô", st_regime.get('regime', 'N/A'))
+    rm2.metric("Độ Rộng (Breadth)", f"{float(_breadth)*100:.1f}%")
+    rm3.metric("Điểm Vĩ Mô (Macro Score)", f"{st_regime.get('macro_score', 0):+.1f}" if st_regime.get('macro_score') is not None else "N/A")
+    rm4.metric("NAV Khuyên Dùng", f"{_alloc.get('equity_pct', st_regime.get('max_equity_pct', 'N/A'))}%")
 
     # Soi danh mục cá nhân
     st.markdown("---")
@@ -1744,7 +1748,8 @@ def render_institutional_fund_dashboard():
             if v == "SELL" or v == "VETO": return 'background-color: #f8d7da; color: #721c24'
             return 'background-color: #fff3cd; color: #856404'
 
-        st.dataframe(df_audit.style.applymap(color_verdict, subset=['verdict']), width="stretch", hide_index=True)
+        _styler = df_audit.style.map(color_verdict, subset=['verdict']) if hasattr(df_audit.style, "map") else df_audit.style.applymap(color_verdict, subset=['verdict'])
+        st.dataframe(_styler, width="stretch", hide_index=True)
     else:
         st.info("Chưa có danh mục để thẩm định.")
 

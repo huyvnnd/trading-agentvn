@@ -83,7 +83,7 @@ class TradingAgent:
         self.risk_agent = RiskAgent(data_engine=self.de)
         self.debate_engine = DebateEngine(data_engine=self.de)
         self.self_learning = SelfLearningEngine()
-        self.cio_agent = CIOAgent(debate_engine=self.debate_engine, self_learning=self.self_learning)
+        self.cio_agent = CIOAgent(debate_engine=self.debate_engine, self_learning=self.self_learning, portfolio_manager=self.portfolio)
         self.risk_kernel = RiskKernel()
         self.dynamic_manager = DynamicAgentManager()
         self.position_doctor = PositionDoctor(data_engine=self.de)

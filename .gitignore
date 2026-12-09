@@ -26,3 +26,10 @@ data/cache/
 Thumbs.db
 .idea/
 .vscode/
+
+# Cleanup 2026-12-09: external AFL/Pine artifacts & runtime drift (not fund core)
+*.afl
+*.pine
+data/autonomous_fund_state.json
+data/autonomous_portfolio.json
+data/scorecard_backfill_report.json

@@ -12,6 +12,21 @@ import numpy as np
 import pandas as pd
 
 
+def canonical_weinstein_stage(close, sma50, sma200, sma20=None, prev_close=None,
+                              d_rsi=0.0, d_fast=0.0, is_post_peak=False) -> int:
+    """Single Weinstein stage definition (mirrors StockScreener.canonical logic)."""
+    if sma200 and sma200 > 0 and ((close < sma200 * 0.945 and sma50 < sma200) or close < sma200 * 0.90):
+        return 4
+    if (not is_post_peak and sma200 and sma200 > 0 and close > sma200
+            and sma50 >= sma200 * 0.99 and close >= sma50 * 0.98
+            and (sma20 is None or close >= sma20 * 0.988
+                 or (prev_close is not None and close > prev_close and d_rsi > 0 and d_fast >= 0))):
+        return 2
+    if sma200 and sma200 > 0 and close < sma200 and sma50 < sma200:
+        return 3
+    return 1
+
+
 class QuantEngine:
     # Tham số chuẩn thị trường Việt Nam (NHNN & HOSE)
     VN_RISK_FREE_RATE = 0.045   # Lãi suất phi rủi ro tham chiếu (Trái phiếu CP 10Y / Tiền gửi kỳ hạn ~4.5%)

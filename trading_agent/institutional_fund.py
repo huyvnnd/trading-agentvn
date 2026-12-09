@@ -29,6 +29,7 @@ from trading_agent.quant_portfolio_engine import (
 )
 from trading_agent.fundamental_agent import FundamentalAgent
 from trading_agent.macro_agent import MacroAgent
+from trading_agent.quant_engine import QuantEngine, canonical_weinstein_stage
 from trading_agent.risk_kernel import RiskKernel, TradeIntent
 
 
@@ -50,6 +51,7 @@ class InstitutionalFundManager:
             require_vni_above=True
         )
         self._cached_universe_data = None
+        self._cached_vni = None
         self._cached_feats = None
         self._cached_regime = None
         self._cached_calendar = None
@@ -66,6 +68,7 @@ class InstitutionalFundManager:
         feats, calendar = prepare_universe(data)
         regime = build_regime(feats, calendar, vni, breadth_min=self.config.breadth_min_a)
         self._cached_universe_data = data
+        self._cached_vni = vni
         self._cached_feats = feats
         self._cached_regime = regime
         self._cached_calendar = calendar
@@ -133,12 +136,19 @@ class InstitutionalFundManager:
 
         # Single-gate: quant BUY is only a proposal until RiskKernel signs a ticket.
         ticket_status, rejection_reasons = None, []
+        _stage = _rs_real = _sepa_real = None
         if verdict == "BUY":
-            _sma50 = float(f_data["sma50"].iloc[i]) if "sma50" in f_data else c
-            _sma200 = float(f_data["sma200"].iloc[i]) if "sma200" in f_data else c
-            _stage = 4 if (c < _sma50 * 0.97 or c < _sma200 * 0.97) else 2
+            _sma50 = float(f_data["sma50"].iloc[i]) if "sma50" in f_data and pd.notna(f_data["sma50"].iloc[i]) else c
+            _sma200 = float(f_data["sma200"].iloc[i]) if "sma200" in f_data and pd.notna(f_data["sma200"].iloc[i]) else _sma50
+            _sma20 = float(f_data["sma20"].iloc[i]) if "sma20" in f_data and pd.notna(f_data["sma20"].iloc[i]) else _sma50
+            _stage = canonical_weinstein_stage(c, _sma50, _sma200, sma20=_sma20)
+            try:
+                _rs_real = int(QuantEngine.compute_rs_rating(self._cached_universe_data.get(symbol), self._cached_vni).get("rs_rating", 0))
+                _sepa_real = int(QuantEngine.evaluate_minervini_sepa_and_vcp(self._cached_universe_data.get(symbol), rs_rating=_rs_real).get("sepa_score", 0))
+            except Exception:
+                _rs_real, _sepa_real = 0, 0
             _qty = int((self.initial_capital * 0.10) // max(c, 1) // 100 * 100) if c > 0 else 0
-            _intent = TradeIntent(symbol=symbol, side="BUY", quantity=max(_qty, 100), price=c, market_stage=_stage, rs_rating=70, sepa_score=6, reason="Institutional quant proposal", order_type="LO")
+            _intent = TradeIntent(symbol=symbol, side="BUY", quantity=max(_qty, 100), price=c, market_stage=_stage, rs_rating=_rs_real, sepa_score=_sepa_real, reason="Institutional quant proposal", order_type="LO")
             _ticket = self.risk_kernel.audit_trade_intent(
                 _intent,
                 {"total_asset": float(self.initial_capital), "buying_power_pp0": float(self.initial_capital), "holdings": []},
@@ -155,6 +165,9 @@ class InstitutionalFundManager:
             "sector": SECTOR_MAP.get(symbol, "Khác"),
             "verdict": verdict,
             "ticket_status": ticket_status,
+            "stage": _stage,
+            "rs_rating": _rs_real,
+            "sepa_score": _sepa_real,
             "rejection_reasons": rejection_reasons,
             "market_risk_on": market_ok,
             "fundamental_safe": not is_junk and not delist,
