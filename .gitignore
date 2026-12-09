@@ -33,3 +33,15 @@ Thumbs.db
 data/autonomous_fund_state.json
 data/autonomous_portfolio.json
 data/scorecard_backfill_report.json
+
+# Runtime operational state (volatile, machine-local; JSON stores stay on
+# disk but are no longer versioned). committee_minutes.jsonl REMAINS
+# tracked: hash-chained audit ledger = compliance evidence.
+data/portfolio.json
+data/reflection_memory.json
+data/self_learning_memory.json
+data/alerts.json
+data/trading_mirror.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
