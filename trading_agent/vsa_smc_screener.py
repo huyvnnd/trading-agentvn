@@ -56,15 +56,14 @@ class VSASMCScreener:
                 with open(cls._disk_cache_file, "rb") as f:
                     saved = pickle.load(f)
                 now_ts = time.time()
+                # Eternal offline fallback: load all scan items from disk
                 for k, v in saved.items():
                     if len(v) == 4:
                         ts, df_b, df_w, df_a = v
-                        if now_ts - ts < 1800:
-                            cls._scan_cache[k] = (ts, df_b, df_w, df_a)
+                        cls._scan_cache[k] = (ts, df_b, df_w, df_a)
                     elif len(v) == 3:
                         ts, df_b, df_a = v
-                        if now_ts - ts < 1800:
-                            cls._scan_cache[k] = (ts, df_b, pd.DataFrame(), df_a)
+                        cls._scan_cache[k] = (ts, df_b, pd.DataFrame(), df_a)
         except Exception:
             pass
 
@@ -252,16 +251,44 @@ class VSASMCScreener:
             buy_signals.append(f"VPA Low-Vol Pullback trên MA20 (Vol {vol_ratio:.2f}x TB20) 🟢")
             method_details["vpa_signal"] = "Pullback Cạn Vol"
 
-        # 3. SMC & SEPA VCP Signals
+        # 3. SMC (Smart Money Concepts) & SEPA VCP Signals
         high_20_prev = float(df["high"].iloc[-20:-1].max()) if len(df) >= 20 else high
-        if close > high_20_prev:
+        has_ob_retest = bool(df.get("smc_ob_retest_buy", pd.Series(False, index=df.index)).iloc[-1])
+        has_fvg_retest = bool(df.get("smc_fvg_retest_buy", pd.Series(False, index=df.index)).iloc[-1])
+        has_choch = bool(df.get("smc_choch_bull", pd.Series(False, index=df.index)).iloc[-1])
+        has_liq_sweep = bool(df.get("smc_liq_sweep_bull", pd.Series(False, index=df.index)).iloc[-1])
+
+        if has_liq_sweep:
+            score += 35
+            buy_signals.append("SMC Liquidity Sweep (Cá Mập Săn Thanh Khoản Đáy) 🐋")
+            method_details["smc_signal"] = "Liquidity Sweep"
+
+        if has_choch:
             score += 32
-            buy_signals.append("SMC Break of Structure (BOS Vượt Đỉnh 20P) 📈")
-            method_details["smc_signal"] = "BOS Vượt Đỉnh"
-        elif close >= sma20 and low <= sma20 * 1.02:
-            score += 24
-            buy_signals.append(f"SMC Bullish Order Block Retest ({sma20:,.0f} đ) 🛡️")
+            buy_signals.append("SMC CHoCH (Đảo Chiều Cấu Trúc Bứt Phá) 🚀")
+            method_details["smc_signal"] = "CHoCH Reversal"
+
+        if has_ob_retest:
+            score += 30
+            buy_signals.append("SMC Order Block Retest (Kiểm Định Khối Lệnh Gom) 🛡️")
             method_details["smc_signal"] = "Order Block Retest"
+
+        if has_fvg_retest:
+            score += 26
+            buy_signals.append("SMC FVG Mitigation (Lấp Khoảng Trống Imbalance) 🎯")
+            if method_details["smc_signal"] == "—":
+                method_details["smc_signal"] = "FVG Mitigation"
+
+        if close > high_20_prev:
+            score += 28
+            buy_signals.append("SMC Break of Structure (BOS Vượt Đỉnh 20P) 📈")
+            if method_details["smc_signal"] == "—":
+                method_details["smc_signal"] = "BOS Vượt Đỉnh"
+        elif close >= sma20 and low <= sma20 * 1.02 and not has_ob_retest:
+            score += 20
+            buy_signals.append(f"SMC MA20 Support Retest ({sma20:,.0f} đ) 🛡️")
+            if method_details["smc_signal"] == "—":
+                method_details["smc_signal"] = "MA20 Retest"
 
         if sepa_vcp["vcp_detected"]:
             score += 25
@@ -343,7 +370,8 @@ class VSASMCScreener:
             cached_item = VSASMCScreener._scan_cache[key]
             if len(cached_item) == 4:
                 ts, df_buy, df_watchlist, df_avoid = cached_item
-                if now_ts - ts < 600:
+                # 1 hour cache validity
+                if now_ts - ts < 3600:
                     return df_buy.copy(), df_watchlist.copy(), df_avoid.copy()
 
         # Parallel prefetch of price board + history

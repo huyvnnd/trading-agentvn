@@ -28,6 +28,7 @@ class PortfolioManager:
             try:
                 with open(self.data_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
+                    self.initial_cash = float(data.get("initial_cash", self.initial_cash))
                     self.cash = float(data.get("cash", self.initial_cash))
                     self.holdings = data.get("holdings", {})
                     self.transactions = data.get("transactions", [])
@@ -55,7 +56,15 @@ class PortfolioManager:
         self.transactions = []
         self.save()
 
-    def buy(self, symbol: str, quantity: int, price: float, commission_rate: float = 0.0015) -> dict:
+    def buy(
+        self,
+        symbol: str,
+        quantity: int,
+        price: float,
+        commission_rate: float = 0.0015,
+        stop_loss_pct: float = 5.5,
+        take_profit_pct: float = 16.0,
+    ) -> dict:
         """Thực hiện lệnh Mua cổ phiếu."""
         symbol = symbol.strip().upper()
         if quantity <= 0:
@@ -77,6 +86,7 @@ class PortfolioManager:
         self.cash -= total_cost
 
         # Cập nhật vị thế nắm giữ (tính giá vốn bình quân gia quyền)
+        now_date = datetime.now().strftime("%Y-%m-%d %H:%M")
         if symbol in self.holdings:
             cur_qty = self.holdings[symbol]["quantity"]
             cur_avg = self.holdings[symbol]["avg_price"]
@@ -84,10 +94,16 @@ class PortfolioManager:
             new_avg = ((cur_qty * cur_avg) + (quantity * price)) / new_qty
             self.holdings[symbol]["quantity"] = new_qty
             self.holdings[symbol]["avg_price"] = new_avg
+            self.holdings[symbol].setdefault("entry_date", now_date)
+            self.holdings[symbol]["stop_loss_price"] = round(new_avg * (1.0 - stop_loss_pct / 100.0), 0)
+            self.holdings[symbol]["take_profit_price"] = round(new_avg * (1.0 + take_profit_pct / 100.0), 0)
         else:
             self.holdings[symbol] = {
                 "quantity": quantity,
-                "avg_price": price
+                "avg_price": price,
+                "entry_date": now_date,
+                "stop_loss_price": round(price * (1.0 - stop_loss_pct / 100.0), 0),
+                "take_profit_price": round(price * (1.0 + take_profit_pct / 100.0), 0),
             }
 
         # Ghi nhận giao dịch
@@ -165,11 +181,12 @@ class PortfolioManager:
 
     def get_summary(self, current_prices: dict = None) -> dict:
         """
-        Tính toán tổng tài sản, lãi/lỗ toàn danh mục và chi tiết từng mã.
+        Tính toán tổng tài sản, lãi/lỗ toàn danh mục và chi tiết từng mã
+        (kèm Ngày Mua, Giá Mua, Mục Tiêu Chốt Lời, Cắt Lỗ, Tỷ Trọng % NAV).
         """
         current_prices = current_prices or {}
         stock_value = 0.0
-        holdings_detail = []
+        raw_items = []
 
         for sym, h in self.holdings.items():
             qty = h["quantity"]
@@ -178,19 +195,31 @@ class PortfolioManager:
             val = qty * curr_p
             pnl_vnd = (curr_p - avg) * qty
             pnl_pct = ((curr_p - avg) / avg * 100.0) if avg > 0 else 0.0
+            entry_date = h.get("entry_date", "N/A")
+            sl_px = float(h.get("stop_loss_price") or round(avg * 0.945, 0))
+            tp_px = float(h.get("take_profit_price") or round(avg * 1.16, 0))
 
             stock_value += val
-            holdings_detail.append({
+            raw_items.append({
                 "Mã CP": sym,
+                "Ngày Mua": entry_date,
                 "Số Lượng": qty,
-                "Giá Vốn (đ)": avg,
+                "Giá Mua (đ)": avg,
                 "Giá Hiện Tại (đ)": curr_p,
+                "Mục Tiêu Chốt Lời (đ)": tp_px,
+                "Cắt Lỗ (đ)": sl_px,
                 "Giá Trị (đ)": val,
                 "Lãi/Lỗ (VNĐ)": pnl_vnd,
-                "Lãi/Lỗ (%)": round(pnl_pct, 2)
+                "Lãi/Lỗ (%)": round(pnl_pct, 2),
             })
 
         total_assets = self.cash + stock_value
+        holdings_detail = []
+        for item in raw_items:
+            wt = (item["Giá Trị (đ)"] / total_assets * 100.0) if total_assets > 0 else 0.0
+            item["Tỷ Trọng (%)"] = round(wt, 1)
+            holdings_detail.append(item)
+
         total_pnl_vnd = total_assets - self.initial_cash
         total_pnl_pct = (total_pnl_vnd / self.initial_cash * 100.0) if self.initial_cash > 0 else 0.0
 

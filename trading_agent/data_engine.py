@@ -20,12 +20,40 @@ if VNSTOCK_PATH not in sys.path:
     sys.path.insert(0, VNSTOCK_PATH)
 
 try:
+    import json
+    import requests
+    from requests.adapters import HTTPAdapter
+    from urllib3.util import Retry
+    from urllib.parse import urlparse
     from vnstock import Quote, Listing, Company, Finance, Trading
     import vnstock.core.utils.client as vn_client
-    # Enforce fast 6-second timeout on vnstock client so slow endpoints never hang the app
-    _orig_perform = vn_client._perform_request
+
+    # Zero retry and 1.5s timeout fast session
+    _fast_session = requests.Session()
+    _no_retry = Retry(total=0, connect=0, read=0, redirect=0, status=0)
+    _adapter = HTTPAdapter(max_retries=_no_retry, pool_connections=20, pool_maxsize=50)
+    _fast_session.mount("http://", _adapter)
+    _fast_session.mount("https://", _adapter)
+
+    _circuit_tripped = {}  # host -> last_trip_timestamp
+
     def _fast_perform_request(url, headers, method, params, payload, timeout):
-        return _orig_perform(url, headers, method, params, payload, min(timeout or 6, 6))
+        host = urlparse(url).netloc
+        now = time.time()
+        # If host failed within the last 60 seconds, fail immediately without waiting
+        if host in _circuit_tripped and (now - _circuit_tripped[host] < 60):
+            raise ConnectionError(f"Fast Circuit Breaker: {host} is currently failing/unreachable")
+        try:
+            # Strict connect=1.0s, read=1.5s timeout
+            fast_timeout = (1.0, 1.5)
+            if method.upper() == "GET":
+                return _fast_session.get(url, headers=headers, params=params, timeout=fast_timeout)
+            data_arg = json.dumps(payload) if isinstance(payload, dict) else payload
+            return _fast_session.post(url, headers=headers, data=data_arg, timeout=fast_timeout)
+        except Exception as exc:
+            _circuit_tripped[host] = now
+            raise exc
+
     vn_client._perform_request = _fast_perform_request
 except ImportError:
     Quote = None
@@ -101,12 +129,16 @@ class DataEngine:
                 with open(cls._cache_file, "rb") as f:
                     saved = pickle.load(f)
                 now_ts = time.time()
-                # Keep history & BCTC overview cache valid for 12 hours on disk
-                for k, (ts, df) in saved.get("master_history", {}).items():
-                    if now_ts - ts < 43200 and isinstance(df, pd.DataFrame) and not df.empty:
+                # Eternal offline fallback: load all cached items from disk so app never hangs
+                for k, v in saved.get("master_history", {}).items():
+                    ts = v[0] if isinstance(v, tuple) and len(v) == 2 else 0
+                    df = v[1] if isinstance(v, tuple) and len(v) == 2 else v
+                    if isinstance(df, pd.DataFrame) and not df.empty:
                         cls._shared_master_history[k] = (ts, df)
-                for k, (ts, info) in saved.get("overview_cache", {}).items():
-                    if now_ts - ts < 43200 and isinstance(info, dict):
+                for k, v in saved.get("overview_cache", {}).items():
+                    ts = v[0] if isinstance(v, tuple) and len(v) == 2 else 0
+                    info = v[1] if isinstance(v, tuple) and len(v) == 2 else v
+                    if isinstance(info, dict) and info:
                         cls._shared_overview_cache[k] = (ts, info)
                 if saved.get("symbols_df") is not None:
                     cls._shared_symbols_df = saved.get("symbols_df")
@@ -195,7 +227,7 @@ class DataEngine:
         for s in clean_syms:
             if not force_reload and s in DataEngine._shared_price_board:
                 ts, cached_row = DataEngine._shared_price_board[s]
-                if now_ts - ts < 45:  # 45s TTL for realtime board
+                if now_ts - ts < 15:  # 15s TTL for realtime board
                     results[s] = cached_row
                     continue
             if s in ["VN30F1M", "VN30F2M", "41I1GB000"] or s.startswith("VN30F"):
@@ -364,7 +396,7 @@ class DataEngine:
         if not force_reload and symbol in DataEngine._shared_master_history:
             ts, master_df = DataEngine._shared_master_history[symbol]
             if now_ts - ts < 43200 and not master_df.empty:  # 12-hour historical bar TTL
-                return self._slice_history(master_df, start_date, end_date, days)
+                return self._slice_history(master_df, start_date, end_date, days, symbol=symbol)
 
         # Fetch full 1500 days once so all downstream MTF (Monthly, Weekly, Daily, 200MA) share it
         fetch_days = max(days, 1500)
@@ -379,14 +411,15 @@ class DataEngine:
                     if df is not None and not df.empty:
                         df = self._clean_ohlcv_df(symbol, df)
                         DataEngine._shared_master_history[symbol] = (now_ts, df)
-                        return self._slice_history(df, start_date, end_date, days)
+                        DataEngine.save_disk_cache()
+                        return self._slice_history(df, start_date, end_date, days, symbol=symbol)
             except Exception:
                 continue
 
         # Return stale disk cache if offline
         if symbol in DataEngine._shared_master_history:
             _, master_df = DataEngine._shared_master_history[symbol]
-            return self._slice_history(master_df, start_date, end_date, days)
+            return self._slice_history(master_df, start_date, end_date, days, symbol=symbol)
 
         return pd.DataFrame()
 
@@ -427,7 +460,7 @@ class DataEngine:
             force_reload=force_reload
         )
 
-    def _slice_history(self, master_df: pd.DataFrame, start_date: str, end_date: str, days: int) -> pd.DataFrame:
+    def _slice_history(self, master_df: pd.DataFrame, start_date: str, end_date: str, days: int, symbol: str = None) -> pd.DataFrame:
         if master_df.empty:
             return pd.DataFrame()
         now = datetime.now()
@@ -436,7 +469,33 @@ class DataEngine:
         mask = (master_df["time"] >= s_dt) & (master_df["time"] <= e_dt)
         sliced = master_df.loc[mask].copy().reset_index(drop=True)
         if sliced.empty:
-            return master_df.tail(max(10, int(days * 0.7))).copy().reset_index(drop=True)
+            sliced = master_df.tail(max(10, int(days * 0.7))).copy().reset_index(drop=True)
+
+        # Inject live today bar from realtime price board if available
+        if symbol and not end_date and symbol in DataEngine._shared_price_board:
+            _, live = DataEngine._shared_price_board[symbol]
+            live_px = float(live.get("price", 0.0))
+            if live_px > 0 and "time" in sliced.columns and not sliced.empty:
+                today_dt = pd.to_datetime(now.strftime("%Y-%m-%d"))
+                last_dt = pd.to_datetime(sliced["time"].iloc[-1]).normalize()
+                if last_dt == today_dt:
+                    sliced.iloc[-1, sliced.columns.get_loc("close")] = live_px
+                    if "high" in sliced.columns:
+                        sliced.iloc[-1, sliced.columns.get_loc("high")] = max(float(sliced["high"].iloc[-1]), live_px)
+                    if "low" in sliced.columns:
+                        sliced.iloc[-1, sliced.columns.get_loc("low")] = min(float(sliced["low"].iloc[-1]), live_px)
+                    if "volume" in sliced.columns and live.get("volume", 0) > 0:
+                        sliced.iloc[-1, sliced.columns.get_loc("volume")] = float(live["volume"])
+                elif last_dt < today_dt and now.weekday() < 5:
+                    new_row = {
+                        "time": today_dt,
+                        "open": float(live.get("open_price") or live_px),
+                        "high": float(live.get("high_price") or live_px),
+                        "low": float(live.get("low_price") or live_px),
+                        "close": live_px,
+                        "volume": float(live.get("volume") or 0),
+                    }
+                    sliced = pd.concat([sliced, pd.DataFrame([new_row])], ignore_index=True)
         return sliced
 
     def _get_intraday_history(self, symbol: str, interval: str = "15m", days: int = 30, force_reload: bool = False) -> pd.DataFrame:
@@ -567,7 +626,8 @@ class DataEngine:
         now_ts = time.time()
         if symbol in DataEngine._shared_overview_cache:
             ts, cached_info = DataEngine._shared_overview_cache[symbol]
-            if now_ts - ts < 43200:
+            # Financial statements update quarterly (90 days = 7,776,000s); reuse immediately
+            if (now_ts - ts < 7776000 or (cached_info and cached_info.get("pe") is not None)) and cached_info:
                 return cached_info.copy()
 
         quote = self.get_latest_quote(symbol)
@@ -754,6 +814,7 @@ class DataEngine:
             pass
 
         DataEngine._shared_overview_cache[symbol] = (now_ts, info)
+        DataEngine.save_disk_cache()
         return info.copy()
 
     def prefetch_universe_parallel(self, symbols: list, days: int = 400):

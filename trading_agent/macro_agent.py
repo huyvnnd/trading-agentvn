@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 import pandas as pd
 import numpy as np
+from trading_agent.finhay_bridge import FinhayBridge
 
 
 class MacroAgent:
@@ -20,6 +21,7 @@ class MacroAgent:
 
     def __init__(self, data_engine=None):
         self.de = data_engine
+        self.finhay = FinhayBridge()
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         }
@@ -115,6 +117,11 @@ class MacroAgent:
             except Exception:
                 pass
 
+        # Tích hợp Dữ liệu Đa Chiều Finhay Market (Vàng SJC, Lãi suất, Lịch sự kiện)
+        gold_data = self.finhay.get_gold_prices()
+        rates_data = self.finhay.get_bank_interest_rates()
+        econ_events = self.finhay.get_economic_calendar()
+
         return {
             "usdvnd_rate": usdvnd_sell,
             "sbv_refinancing_rate": 4.50,
@@ -127,6 +134,11 @@ class MacroAgent:
             "turbulence_index": turbulence_index,
             "vn30_advancing": vn30_advancing,
             "vn30_declining": vn30_declining,
+            "gold_sjc": gold_data.get("sjc", {}),
+            "gold_arbitrage_spread": gold_data.get("arbitrage_spread_vnd", 0),
+            "interbank_rate_overnight": rates_data.get("interbank_overnight", 4.15),
+            "deposit_rate_12m": rates_data.get("deposit_rates_commercial", {}).get("12m", 5.60),
+            "finhay_economic_calendar": econ_events,
             "status": status
         }
 
@@ -206,7 +218,23 @@ class MacroAgent:
             macro_score -= 3
             headwinds.append(f"Chỉ số Hỗn loạn FinRL (Turbulence Index = {turb:.2f} > 2.5): Biến động thị trường bất thường, kích hoạt thu hẹp quy mô vốn!")
 
-        # 5. Phân loại Pha Thị Trường (Market Regime)
+        # 5. Phân tích Dữ liệu Vàng SJC & Lãi suất Finhay Market
+        ib_rate = dom.get("interbank_rate_overnight", 4.15)
+        gold_spread = dom.get("gold_arbitrage_spread", 0)
+        sjc = dom.get("gold_sjc", {})
+
+        if ib_rate >= 5.0:
+            macro_score -= 1
+            headwinds.append(f"Lãi suất liên ngân hàng qua đêm neo cao ({ib_rate:.2f}%): Thanh khoản hệ thống ngắn hạn chịu áp lực.")
+        else:
+            tailwinds.append(f"Lãi suất liên ngân hàng qua đêm ổn định ({ib_rate:.2f}%), thanh khoản dồi dào.")
+
+        if gold_spread >= 15_000_000:
+            headwinds.append(f"Chênh lệch vàng SJC nội địa và quốc tế giãn rộng ({gold_spread:,.0f} đ/lượng): Tâm lý trú ẩn gia tăng.")
+        elif sjc.get("buy_price", 0) > 0:
+            tailwinds.append(f"Giá vàng SJC nội địa (Finhay Market): Mua {sjc.get('buy_price', 0):,.0f} / Bán {sjc.get('sell_price', 0):,.0f} đ/lượng.")
+
+        # 6. Phân loại Pha Thị Trường (Market Regime)
         if macro_score >= 3 and turb < 2.5:
             regime = "UPTREND XÁC NHẬN - DÒNG TIỀN THUẬN LỢI (CONFIRMED UPTREND / RISK-ON) 🟢"
             max_equity_pct = 80

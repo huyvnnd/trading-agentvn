@@ -381,7 +381,39 @@ class TechnicalAnalysis:
             "Buy_Bottom_Signal": "buy_bottom_signal",
             "Sell_Top_Signal": "sell_top_signal",
             "Wyckoff_Tag": "wyckoff_tag",
+            "SMC_FVG_Bull": "smc_fvg_bull",
+            "SMC_FVG_Retest": "smc_fvg_retest_buy",
+            "SMC_BOS_Bull": "smc_bos_bull",
+            "SMC_CHoCH_Bull": "smc_choch_bull",
+            "SMC_OB_Bull": "smc_ob_bull",
+            "SMC_OB_Retest": "smc_ob_retest_buy",
+            "SMC_Liq_Sweep": "smc_liq_sweep_bull",
+            "CVD": "cvd",
+            "CVD_Slope": "cvd_slope",
+            "CVD_Bull_Div": "cvd_bull_div",
+            "FP_Delta_Pct": "fp_delta_pct",
+            "FP_Buy_Imbalance": "fp_buy_imbalance",
+            "FP_Absorption": "fp_absorption_bull",
+            "VP_POC": "vp_poc",
+            "VP_VAH": "vp_vah",
+            "VP_VAL": "vp_val",
+            "VP_POC_Slope": "vp_poc_slope",
         }
+
+        # 17. SMC & ICT Smart Money Concepts Engine (Josh Attridge algorithms)
+        try:
+            from trading_agent.smc_core import SmartMoneyConcepts
+            df = SmartMoneyConcepts.add_all_indicators(df)
+        except Exception:
+            pass
+
+        # 18. Institutional Order Flow Engine (CVD, Footprint, Dynamic Volume Profile)
+        try:
+            from trading_agent.order_flow_engine import OrderFlowEngine
+            df = OrderFlowEngine.add_all_indicators(df)
+        except Exception:
+            pass
+
         alias_cols = {
             up_col: df[low_col]
             for up_col, low_col in alias_map.items()

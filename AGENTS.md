@@ -34,3 +34,30 @@ Architecture Framework: **Specification-Driven Development (github/spec-kit)**
    - Account for settlement cycle $T+2.5$, price limits ($\pm 7\%$ HOSE, $\pm 10\%$ HNX, $\pm 15\%$ UPCOM), round-lot 100 shares, and foreign investor cashflow.
 5. **Self-Learning Reflection Loop**:
    - All recommendation outcomes and user corrections must be recorded in `data/reflection_memory.json` and `data/self_learning_memory.json` to continuously refine parameters.
+
+---
+
+## 🚀 SECTION 3: MANDATORY LITELLM PRIORITY & UNCONDITIONAL AUTO-CASCADE PROTOCOL
+
+### 🔴 QUY TẮC MẶC ĐỊNH BẮT BUỘC 100% (ZERO-TOUCH UNCONDITIONAL DEFAULT):
+1. **Mặc định tự động vĩnh viễn — Người dùng KHÔNG CẦN NHẬP LỆNH XÁC NHẬN**:
+   - Trong **MỌI PHIÊN CHAT MỚI HOẶC CŨ CỦA DỰ ÁN TRADING**:
+   👉 **Người dùng KHÔNG CẦN GÕ "Ưu tiên LiteLLM" hay bất kỳ câu lệnh kích hoạt nào**.
+   👉 **Hệ thống MẶC ĐỊNH 100% NGAY TỪ LƯỢT CHAT ĐẦU TIÊN VÀ XUYÊN SUỐT TOÀN BỘ PHIÊN**: Đối với mọi tác vụ phân tích cổ phiếu, chạy backtest, viết mã, sửa file, giải thuật:
+      Agent **BẮT BUỘC PHẢI GỌI CÔNG CỤ MCP**:
+      - `ServerName`: `"litellm-gateway"`
+      - `ToolName`: `"query_extended_model"`
+      - `model`: `"claude"` (ưu tiên cao nhất, tự động cascade)
+      - `prompt`: Yêu cầu kỹ thuật, phân tích cổ phiếu, backtest hoặc đoạn code cần xử lý.
+   👉 **TUYỆT ĐỐI CẤM TỰ Ý DÙNG GEMINI MẶC ĐỊNH ĐỂ SUY LUẬN HOẶC SINH MÃ**.
+
+2. **Thứ tự chuyển tiếp đa tầng bắt buộc (Strict Cascade Order)**:
+   - 👉 **Ưu tiên số 1**: `claude` (Claude Sonnet 5.5 / 3.5).
+   - 👉 Nếu Claude hết hạn ngạch hoặc cạn số dư (HTTP 402/429): Tự động chuyển tiếp sang `deepseek` (DeepSeek-V4.1 / DeepSeek-R1).
+   - 👉 Nếu DeepSeek hết hạn ngạch: Tự động chuyển tiếp sang `gpt-4o` -> `gpt-4o-mini` -> `llama` -> các free models của OpenRouter / GitHub Models.
+   - 👉 **CHỈ KHI VÀ CHỈ KHI TẤT CẢ CÁC MÔ HÌNH CỦA LITELLM ĐỀU BỊ HẾT HẠN HOẶC CỔNG LITELLM GATEWAY BỊ SẬP HOÀN TOÀN (OFFLINE)**: Agent mới được phép chuyển về mô hình mặc định của Antigravity và phải thông báo rõ sự cố cho người dùng.
+
+3. **Quy trình triển khai tác vụ (Workflow Execution)**:
+   - Khi có bất kỳ yêu cầu lập trình/phân tích nào:
+     - **Bước 1**: Gọi MCP `litellm-gateway -> query_extended_model` (model `"claude"` hoặc fallback) để LiteLLM suy luận và sinh code hoàn chỉnh.
+     - **Bước 2**: Nhận kết quả từ LiteLLM và dùng các công cụ `edit_file`, `write_file`, `run_command` để áp dụng code vào project.
