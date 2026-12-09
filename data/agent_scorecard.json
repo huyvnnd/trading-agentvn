@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "agents": {
+    "persona:Warren Buffett": {
+      "n": 11,
+      "correct": 10,
+      "brier_sum": 1.6475000000000002
+    },
+    "persona:Charlie Munger": {
+      "n": 14,
+      "correct": 10,
+      "brier_sum": 2.7275
+    },
+    "persona:Benjamin Graham": {
+      "n": 14,
+      "correct": 13,
+      "brier_sum": 2.015
+    },
+    "persona:Peter Lynch": {
+      "n": 14,
+      "correct": 10,
+      "brier_sum": 2.7275
+    },
+    "persona:Aswath Damodaran": {
+      "n": 14,
+      "correct": 13,
+      "brier_sum": 2.015
+    },
+    "persona:William O'Neil": {
+      "n": 14,
+      "correct": 10,
+      "brier_sum": 2.7275
+    },
+    "persona:Mark Minervini": {
+      "n": 14,
+      "correct": 10,
+      "brier_sum": 2.7275
+    },
+    "persona:Michael Burry": {
+      "n": 14,
+      "correct": 13,
+      "brier_sum": 2.015
+    },
+    "persona:Bill Ackman": {
+      "n": 11,
+      "correct": 10,
+      "brier_sum": 1.6475000000000002
+    }
+  },
+  "recorded_keys": [
+    "2026-12-07 13:09:33|KOS",
+    "2026-12-07 13:09:29|PNJ",
+    "2026-12-07 13:09:22|STK",
+    "2026-12-07 13:09:17|TCM",
+    "2026-12-06 16:39:06|HPG",
+    "2026-12-06 16:37:21|TCM",
+    "2026-12-06 16:37:09|FRT",
+    "2026-12-04 13:37:54|FPT",
+    "2026-12-04 13:37:39|PNJ",
+    "2026-12-04 13:31:03|TCM",
+    "2026-12-04 13:30:50|FRT",
+    "2026-12-02 23:21:06|FRT",
+    "2026-12-02 23:06:05|FPT",
+    "2026-12-02 23:05:33|CAP"
+  ]
+}

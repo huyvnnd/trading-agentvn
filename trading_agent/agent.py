@@ -9,6 +9,7 @@ Hệ thống điều phối Đa Agent chuyên nghiệp hoạt động như một
 - Giám sát Phái sinh VN30F1M & Vị thế Cá mập / Khối ngoại
 """
 
+import os
 import re
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,7 @@ from trading_agent.alert_engine import AlertEngine
 from trading_agent.derivatives_agent import DerivativesAgent
 from trading_agent.self_learning_engine import SelfLearningEngine
 from trading_agent.position_doctor import PositionDoctor
+from trading_agent.risk_kernel import RiskKernel, TradeIntent
 
 # Tập hợp đầy đủ các từ tiếng Việt 3 chữ cái (có dấu & không dấu) để tuyệt đối không nhận nhầm thành mã cổ phiếu
 VIETNAMESE_STOP_WORDS = {
@@ -49,7 +51,11 @@ VIETNAMESE_STOP_WORDS = {
     "VAY", "VEN", "VOI", "VON", "VUA", "XAC", "XAU", "XAY", "XEM", "XEP", "XIN", "XOA",
     "YEU", "ALL", "RSI", "MAC", "SMA", "EMA", "VCP", "POC", "VAH", "VAL", "OBB", "FVG",
     "VSA", "VPA", "SMC", "AIX", "BUY", "SEL", "ROE", "ROA", "EPS", "NAV", "ATH", "USD",
-    "VND_CURRENCY"
+    "VND_CURRENCY", "CAP", "API", "KEY", "APP", "WEB", "TAB", "CVD", "LOG", "BUG", "ERR",
+    "FIX", "RUN", "GET", "SET", "PUT", "ADD", "DEL", "NEW", "OLD", "PRO", "MAX", "BOT",
+    "BAP", "CHU", "CUU", "DUM", "GUM", "HOI", "KIU", "LAU", "LOM", "MUI", "NAI", "NGU",
+    "NHI", "NOC", "NOI", "PHU", "RAU", "REN", "ROM", "RUA", "SAU", "SEN", "SOP", "TAC",
+    "TAN", "TEO", "THA", "THE", "THO", "TUI", "VAI", "VAO", "VAT", "VAY", "VEN", "XEP",
 }
 
 
@@ -78,6 +84,7 @@ class TradingAgent:
         self.debate_engine = DebateEngine(data_engine=self.de)
         self.self_learning = SelfLearningEngine()
         self.cio_agent = CIOAgent(debate_engine=self.debate_engine, self_learning=self.self_learning)
+        self.risk_kernel = RiskKernel()
         self.dynamic_manager = DynamicAgentManager()
         self.position_doctor = PositionDoctor(data_engine=self.de)
 
@@ -204,8 +211,10 @@ class TradingAgent:
             "chiết khấu sâu", "chiet khau sau", "giảm sâu", "giam sau", "vùng đáy", "vung day",
             "đảo chiều tạo đáy", "dao chieu tao day", "spring"
         ])
-        is_sector_or_criteria_screen = any(k in msg_lower for k in [
-            "lọc", "loc", "quét", "quet", "tìm", "tim", "screener", "scan", "gợi ý", "goi y", "cơ hội", "co hoi",
+        is_sector_or_criteria_screen = any(
+            re.search(rf"\b{re.escape(k)}\b", msg_lower)
+            for k in ["lọc", "loc", "quét", "quet", "tìm", "tim", "screener", "scan", "gợi ý", "goi y", "cơ hội", "co hoi"]
+        ) or any(k in msg_lower for k in [
             "cổ phiếu nào", "co phieu nao", "mua con gì", "mua con gi", "mua mã nào", "mua ma nao",
             "đáng mua nhất", "dang mua nhat", "tốt nhất hôm nay", "tot nhat hom nay", "top cổ phiếu", "top co phieu",
             "siêu cổ phiếu", "sieu co phieu", "danh sách cổ phiếu", "danh sach co phieu",
@@ -285,8 +294,11 @@ class TradingAgent:
             )
 
         # =========================================================================
-        # 12. NẾU CÂU HỎI TỔNG QUÁT: TỰ ĐỘNG TỔNG HỢP BỨC TRANH THỊ TRƯỜNG & TOP CỔ PHIẾU
+        # 12. NẾU CÂU HỎI TỰ NHIÊN / PHẢN ÁNH / HỎI ĐÁP: GỌI BỘ NÃO GEMINI / LITELLM
         # =========================================================================
+        llm_ans = self._ask_llm_brain(msg)
+        if llm_ans:
+            return llm_ans + advisory_note
         return self._handle_general_advisory_overview(msg) + advisory_note
 
     def _extract_multiple_symbols(self, text: str) -> list:
@@ -330,7 +342,8 @@ class TradingAgent:
             cand = w.upper()
             if cand in VIETNAMESE_STOP_WORDS or cand in found:
                 continue
-            if self.de.is_valid_symbol(cand):
+            # Chỉ nhận diện mã ngoài danh sách thanh khoản nếu người dùng viết HOA rõ ràng (tránh nhầm từ tiếng Việt như 'cap', 'tin', 'sai')
+            if w.isupper() and self.de.is_valid_symbol(cand):
                 found.append(cand)
 
         return found
@@ -338,6 +351,96 @@ class TradingAgent:
     def _extract_symbol(self, text: str) -> str:
         syms = self._extract_multiple_symbols(text)
         return syms[0] if syms else None
+
+    def _load_gemini_config(self) -> dict:
+        cfg_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "gemini_config.json"))
+        cfg = {}
+        if os.path.exists(cfg_path):
+            try:
+                import json
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+            except Exception:
+                pass
+        if self.api_key:
+            cfg["api_key"] = self.api_key
+        elif not cfg.get("api_key"):
+            cfg["api_key"] = os.getenv("GEMINI_API_KEY", "")
+        return cfg
+
+    def _ask_llm_brain(self, user_msg: str) -> str:
+        """
+        Kết nối trực tiếp với Google Gemini (theo API Key người dùng cấu hình) hoặc LiteLLM Gateway
+        để hiểu và giải quyết đúng trọng tâm mọi câu hỏi/phản ánh trong khung chat kèm số liệu real-time.
+        """
+        import requests
+        cfg = self._load_gemini_config()
+        gemini_key = (cfg.get("api_key") or "").strip()
+        gemini_model = cfg.get("model") or "gemini-2.5-flash"
+
+        # Thu thập ngữ cảnh real-time của hệ thống để AI trả lời chính xác
+        try:
+            mkt = self.de.get_market_overview()
+            vni = mkt.get("vnindex", {})
+            vni_str = f"VN-INDEX: {vni.get('price', 0):,.2f} ({vni.get('change_pct', 0):+.2f}%)"
+        except Exception:
+            vni_str = "VN-INDEX: Đang cập nhật"
+
+        try:
+            hold_syms = list(self.portfolio.holdings.keys())
+            pb = self.de.get_batch_price_board(hold_syms) if hold_syms else {}
+            ps = self.portfolio.get_summary({s: pb[s]["price"] for s in hold_syms if s in pb and pb[s]["price"] > 0})
+            port_str = f"NAV={ps['total_assets']:,.0f}đ, Tiền mặt={ps['cash']:,.0f}đ, Đang giữ={hold_syms}"
+        except Exception:
+            port_str = "Danh mục: 100% tiền mặt"
+
+        system_ctx = (
+            "Bạn là Chủ tịch Hội đồng Đầu tư (CIO) & Trợ lý AI của Hệ thống Quỹ Đầu Tư Định Lượng Việt Nam (AI Hedge Fund VN). "
+            "Hãy trả lời trực tiếp, chính xác, súc tích bằng tiếng Việt đúng vào nội dung câu hỏi/phản ánh của người dùng. "
+            "Nếu người dùng phản ánh lỗi số liệu/real-time/chức năng, hãy giải thích rõ trạng thái dữ liệu hiện tại và hướng dẫn kiểm tra nút '🔄 Làm Mới Dữ Liệu Realtime'. "
+            f"\n[Ngữ cảnh Real-time]: {vni_str} | {port_str}"
+        )
+
+        # 1. Ưu tiên gọi Google Gemini trực tiếp nếu người dùng đã kết nối tài khoản Gemini
+        if gemini_key:
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={gemini_key}"
+                payload = {
+                    "contents": [{"parts": [{"text": f"{system_ctx}\n\nCâu hỏi người dùng: {user_msg}"}]}],
+                    "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1024},
+                }
+                resp = requests.post(url, json=payload, timeout=12)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    txt = data["candidates"][0]["content"]["parts"][0]["text"]
+                    if txt and txt.strip():
+                        return f"✨ **Gemini ({gemini_model}) — Phản hồi trực tiếp:**\n\n{txt.strip()}"
+            except Exception:
+                pass
+
+        # 2. Fallback qua LiteLLM Gateway local (http://127.0.0.1:4000)
+        try:
+            resp = requests.post(
+                "http://127.0.0.1:4000/v1/chat/completions",
+                json={
+                    "model": "claude",
+                    "messages": [
+                        {"role": "system", "content": system_ctx},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 1024,
+                },
+                timeout=12,
+            )
+            if resp.status_code == 200:
+                txt = resp.json()["choices"][0]["message"]["content"]
+                if txt and txt.strip():
+                    return txt.strip()
+        except Exception:
+            pass
+
+        return None
 
     def _handle_multi_symbol_comparison(self, symbols: list) -> str:
         """So sánh trực diện 2-4 mã cổ phiếu chạy song song đa luồng (Multi-threaded)."""
@@ -1131,6 +1234,29 @@ class TradingAgent:
             return f"⚠️ Không lấy được giá thị trường cho mã **{sym}** để đặt lệnh."
 
         price = quote["price"]
+        # Single-gate: chat orders must pass RiskKernel; BUY needs canonical Stage/SEPA.
+        _stage, _sepa, _rs = 2, 6, 70
+        if action == "BUY":
+            try:
+                _tech = self.tech_agent.analyze_multi_timeframe_structure(sym)
+                _stage = int(_tech.get("market_stage", 1))
+                _sepa = int(_tech.get("sepa_vcp", {}).get("sepa_score", 0))
+                _rs = int(_tech.get("rs_info", {}).get("rs_rating", 50))
+            except Exception:
+                _stage, _sepa, _rs = 1, 0, 0
+        _holdings = [{
+            "symbol": s.upper(), "quantity": int(p.get("quantity", 0)),
+            "trade_quantity": int(p.get("quantity", 0)), "total_quantity": int(p.get("quantity", 0)),
+            "market_value": float(p.get("quantity", 0)) * float(price if s.upper() == sym else p.get("avg_price", 0.0)),
+        } for s, p in self.portfolio.holdings.items()]
+        _intent = TradeIntent(symbol=sym, side=action, quantity=int(qty), price=float(price), market_stage=_stage, rs_rating=_rs, sepa_score=_sepa, reason="Manual chat order (paper)", order_type="LO")
+        _ticket = self.risk_kernel.audit_trade_intent(
+            _intent,
+            {"total_asset": float(self.portfolio.cash) + sum(h["market_value"] for h in _holdings), "buying_power_pp0": float(self.portfolio.cash), "holdings": _holdings},
+            {"ref_price": float(price), "exchange": "HOSE", "session_info": {"is_open": True, "available_order_types": ["LO", "MP", "ATO", "ATC"]}, "corporate_rights": []},
+        )
+        if not _ticket.approved:
+            return "⛔ **RiskKernel PHỦ QUYẾT lệnh chat (chưa thực thi):** " + "; ".join(_ticket.rejection_reasons)
         if action == "BUY":
             res = self.portfolio.buy(sym, qty, price)
         else:

@@ -1,0 +1,72 @@
+{
+  "generated_at": "2026-12-09 14:50:04",
+  "cio_records": 16,
+  "resolved": 0,
+  "skipped": 2,
+  "already_applied": 14,
+  "details": [
+    {
+      "key": "2026-12-09 14:46:16|HPG",
+      "symbol": "HPG",
+      "decision": "TỪ CHỐI ĐẦU TƯ / CẢNH BÁO DOWNTREND GIAI ĐOẠN 4 ❌",
+      "status": "skipped",
+      "reason": "no future bars or no decision price",
+      "bars": 0
+    },
+    {
+      "key": "2026-12-09 14:39:03|FRT",
+      "symbol": "FRT",
+      "decision": "TỪ CHỐI ĐẦU TƯ / BẢO VỆ VỐN TUYỆT ĐỐI ❌",
+      "status": "skipped",
+      "reason": "no future bars or no decision price",
+      "bars": 0
+    }
+  ],
+  "weights_after": {
+    "persona:Aswath Damodaran": {
+      "n": 14,
+      "accuracy": 0.929,
+      "weight": 1.2121
+    },
+    "persona:Benjamin Graham": {
+      "n": 14,
+      "accuracy": 0.929,
+      "weight": 1.2121
+    },
+    "persona:Bill Ackman": {
+      "n": 11,
+      "accuracy": 0.909,
+      "weight": 1.2005
+    },
+    "persona:Charlie Munger": {
+      "n": 14,
+      "accuracy": 0.714,
+      "weight": 1.1104
+    },
+    "persona:Mark Minervini": {
+      "n": 14,
+      "accuracy": 0.714,
+      "weight": 1.1104
+    },
+    "persona:Michael Burry": {
+      "n": 14,
+      "accuracy": 0.929,
+      "weight": 1.2121
+    },
+    "persona:Peter Lynch": {
+      "n": 14,
+      "accuracy": 0.714,
+      "weight": 1.1104
+    },
+    "persona:Warren Buffett": {
+      "n": 11,
+      "accuracy": 0.909,
+      "weight": 1.2005
+    },
+    "persona:William O'Neil": {
+      "n": 14,
+      "accuracy": 0.714,
+      "weight": 1.1104
+    }
+  }
+}

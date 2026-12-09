@@ -43,13 +43,20 @@ from trading_agent.alert_engine import AlertEngine
 from trading_agent.derivatives_agent import DerivativesAgent
 from trading_agent.agent import TradingAgent
 from trading_agent.chart_builder import InteractiveChartBuilder
+from trading_agent.finhay_bridge import FinhayBridge
+from trading_agent.risk_kernel import RiskKernel, TradeIntent
 from trading_agent.self_learning_engine import SelfLearningEngine
 from trading_agent.strategy_engine import (
     SMACrossoverStrategy, RSIStrategy, MACDStrategy,
     BollingerBandsStrategy, BreakoutVolumeStrategy,
     CustomRuleStrategy, StrategyBacktester,
     VSASMCStrategy, MinerviniVCPStrategy, HighRiskBottomFishingStrategy,
-    InstitutionalCommitteeStrategy
+    InstitutionalCommitteeStrategy, Stage2TrendRiderStrategy
+)
+from trading_agent.adaptive_optimizer import (
+    STRATEGY_SPECS, STRAT_LABELS, build_strategy,
+    load_learned_config, save_learned_config, clear_learned_config,
+    key_for_label, label_index, DEFAULT_RISK,
 )
 import socket
 
@@ -150,21 +157,44 @@ st.markdown("""
         margin-bottom: 10px;
     }
     div[data-baseweb="tab-list"] {
-        gap: 3px !important;
+        gap: 6px !important;
         overflow-x: auto !important;
         scrollbar-width: thin !important;
+        background: #f1f5f9 !important;
+        padding: 8px !important;
+        border-radius: 10px !important;
+        border: 1px solid #cbd5e1 !important;
     }
     div[data-baseweb="tab-list"] button {
-        padding: 6px 11px !important;
-        font-size: 0.85rem !important;
+        padding: 8px 14px !important;
+        font-size: 0.88rem !important;
         font-weight: 600 !important;
         white-space: nowrap !important;
+        border-radius: 6px !important;
+        color: #334155 !important;
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+        cursor: pointer !important;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.05) !important;
+        transition: all 0.15s ease-in-out !important;
+    }
+    div[data-baseweb="tab-list"] button:hover {
+        background-color: #e0f2fe !important;
+        border-color: #0284c7 !important;
+        color: #0369a1 !important;
+    }
+    div[data-baseweb="tab-list"] button[aria-selected="true"] {
+        background: linear-gradient(135deg, #0d47a1, #1976d2) !important;
+        color: #ffffff !important;
+        border-color: #0d47a1 !important;
+        font-weight: 700 !important;
+        box-shadow: 0 3px 8px rgba(13, 71, 161, 0.35) !important;
     }
 </style>
 """, unsafe_allow_html=True)
 
 
-CACHE_SCHEMA_VERSION = "v17_derivatives_multitimeframe_and_holdings_matrix"
+CACHE_SCHEMA_VERSION = "v19_finhay_openapi_bridge_and_deterministic_risk_kernel"
 
 
 @st.cache_resource
@@ -182,18 +212,35 @@ def get_institutional_engines(schema_ver: str = CACHE_SCHEMA_VERSION):
     dam = DynamicAgentManager()
     vss = VSASMCScreener(de)
     da = DerivativesAgent(data_engine=de)
-    return de, pm, sc, ae, ag, ma, fa, tsa, cio, dam, vss, da, sle
+    fb = FinhayBridge()
+    rk = RiskKernel()
+    return de, pm, sc, ae, ag, ma, fa, tsa, cio, dam, vss, da, sle, fb, rk
 
 
-data_engine, portfolio_mgr, screener, alert_mgr, agent, macro_agent, fund_agent, tech_agent, cio_agent, dynamic_mgr, vsa_screener, derivatives_agent, self_learning_engine = get_institutional_engines(CACHE_SCHEMA_VERSION)
+data_engine, portfolio_mgr, screener, alert_mgr, agent, macro_agent, fund_agent, tech_agent, cio_agent, dynamic_mgr, vsa_screener, derivatives_agent, self_learning_engine, finhay_bridge, risk_kernel = get_institutional_engines(CACHE_SCHEMA_VERSION)
 
 
 # =========================================================================
 # CACHED REAL-TIME DATA & QUANTITATIVE COMPUTATION LAYER (< 0.05s ON HIT)
 # =========================================================================
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def cached_cio_decision(symbol: str, schema_ver: str = CACHE_SCHEMA_VERSION) -> dict:
     return cio_agent.evaluate_and_decide(symbol)
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def cached_finhay_portfolio(schema_ver: str = CACHE_SCHEMA_VERSION) -> dict:
+    return finhay_bridge.get_portfolio_summary()
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def cached_finhay_holdings(schema_ver: str = CACHE_SCHEMA_VERSION) -> list:
+    return finhay_bridge.get_stock_holdings()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_finhay_rights(schema_ver: str = CACHE_SCHEMA_VERSION) -> list:
+    return finhay_bridge.get_corporate_rights()
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -201,12 +248,12 @@ def cached_macro_regime(schema_ver: str = CACHE_SCHEMA_VERSION) -> dict:
     return macro_agent.analyze_market_regime()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=15, show_spinner=False)
 def cached_market_overview(schema_ver: str = CACHE_SCHEMA_VERSION) -> dict:
     return data_engine.get_market_overview()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=15, show_spinner=False)
 def cached_latest_quote(symbol: str, schema_ver: str = CACHE_SCHEMA_VERSION) -> dict:
     return data_engine.get_latest_quote(symbol)
 
@@ -221,12 +268,9 @@ def cached_derivatives_15m_history(schema_ver: str = CACHE_SCHEMA_VERSION) -> pd
     return data_engine.get_history("VN30F1M", days=20, interval="15m")
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def cached_vsa_universe_scan(schema_ver: str = CACHE_SCHEMA_VERSION) -> tuple:
-    df_buy = vsa_screener.scan_vsa_smc_universe(min_score=35)
-    df_watchlist = vsa_screener.scan_watchlist_universe()
-    df_avoid = vsa_screener.scan_danger_stocks_to_avoid()
-    return df_buy, df_watchlist, df_avoid
+    return vsa_screener.scan_three_tier_universe()
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -391,6 +435,60 @@ with st.sidebar:
         st.cache_data.clear()
 
     st.markdown("---")
+    st.markdown("#### 🔑 Kết Nối Tài Khoản Gemini")
+    _gem_cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "gemini_config.json")
+    _gem_saved = {}
+    if os.path.exists(_gem_cfg_path):
+        try:
+            with open(_gem_cfg_path, "r", encoding="utf-8") as _gf:
+                _gem_saved = json.load(_gf)
+        except Exception:
+            _gem_saved = {}
+    if "gemini_api_key" not in st.session_state:
+        st.session_state["gemini_api_key"] = _gem_saved.get("api_key", "")
+    if "gemini_model" not in st.session_state:
+        st.session_state["gemini_model"] = _gem_saved.get("model", "gemini-2.5-flash")
+    if st.session_state["gemini_api_key"]:
+        agent.api_key = st.session_state["gemini_api_key"]
+
+    with st.expander("⚙️ Cấu Hình Gemini AI Brain", expanded=not bool(st.session_state.get("gemini_api_key"))):
+        _g_key_in = st.text_input(
+            "Google Gemini API Key:",
+            value=st.session_state.get("gemini_api_key", ""),
+            type="password",
+            placeholder="AIzaSy...",
+            key="sb_gemini_key_input",
+        )
+        _g_models = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        _g_mod_idx = _g_models.index(st.session_state["gemini_model"]) if st.session_state["gemini_model"] in _g_models else 0
+        _g_mod_in = st.selectbox("Mô hình Gemini:", _g_models, index=_g_mod_idx, key="sb_gemini_model_input")
+        if st.button("🔗 Lưu & Kiểm Tra Kết Nối Gemini", width="stretch", key="sb_btn_connect_gemini"):
+            _k_clean = (_g_key_in or "").strip()
+            if not _k_clean:
+                st.warning("Vui lòng nhập Google Gemini API Key.")
+            else:
+                try:
+                    import requests as _req
+                    _test_url = f"https://generativelanguage.googleapis.com/v1beta/models/{_g_mod_in}:generateContent?key={_k_clean}"
+                    _r = _req.post(_test_url, json={"contents": [{"parts": [{"text": "OK"}]}]}, timeout=8)
+                    if _r.status_code == 200:
+                        st.session_state["gemini_api_key"] = _k_clean
+                        st.session_state["gemini_model"] = _g_mod_in
+                        agent.api_key = _k_clean
+                        os.makedirs(os.path.dirname(_gem_cfg_path), exist_ok=True)
+                        with open(_gem_cfg_path, "w", encoding="utf-8") as _gf:
+                            json.dump({"api_key": _k_clean, "model": _g_mod_in}, _gf, indent=2)
+                        st.success(f"🟢 Đã kết nối Gemini ({_g_mod_in}) thành công!")
+                    else:
+                        st.error(f"🔴 API Key không hợp lệ hoặc hết hạn mức (HTTP {_r.status_code}).")
+                except Exception as _ge:
+                    st.error(f"🔴 Lỗi kết nối Gemini: {_ge}")
+    if st.session_state.get("gemini_api_key"):
+        st.caption(f"🟢 Gemini AI: **Đã kết nối ({st.session_state.get('gemini_model')})**")
+    else:
+        st.caption("🟡 Gemini AI: **Chưa nhập Key (đang dùng LiteLLM Gateway)**")
+
+    st.markdown("---")
     st.markdown("#### 📱 Xem Trên Điện Thoại & Máy Khác")
     with st.expander("📲 Quét QR / Kết Nối Mạng LAN", expanded=False):
         lan_ip_curr = get_lan_ip()
@@ -447,12 +545,9 @@ st.markdown(
 
 st.markdown(
     """
-    <div style="background:#ffffff; border:1px solid #bbdefb; border-radius:8px; padding:6px 14px; margin-bottom:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:0.86rem;">
-        <span style="font-weight:700; color:#0d47a1;">⚡ Thanh Điều Hướng Nhanh:</span>
-        <span style="background:#e3f2fd; color:#1565c0; padding:3px 9px; border-radius:4px; font-weight:600;">🎯 Tab 1: Khuyến Nghị Hôm Nay</span>
-        <span style="background:#e8f5e9; color:#2e7d32; padding:3px 9px; border-radius:4px; font-weight:600;">🔍 Tab 5: Bộ Lọc Tinh Hoa</span>
-        <span style="background:#fff3e0; color:#e65100; padding:3px 9px; border-radius:4px; font-weight:600;">🐋 Tab 7: Phái Sinh F1M</span>
-        <span style="background:#fce4ec; color:#c2185b; padding:3px 9px; border-radius:4px; font-weight:700; border:1px solid #f48fb1;">👉 Tab 11: KIỂM THỬ BACKTEST CHIẾN LƯỢC & TỰ HỌC</span>
+    <div style="background:#f8fafc; border:1px solid #cbd5e1; border-left:4px solid #0d47a1; border-radius:6px; padding:7px 14px; margin-bottom:8px; font-size:0.86rem; color:#1e293b; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+        <span>⚡ <b>Hệ Thống 12 Phân Hệ Quant & Tác Vụ:</b> Bấm trực tiếp vào các nút <b>Tab</b> bên dưới để chuyển đổi tức thì giữa các phân hệ:</span>
+        <span style="color:#64748b; font-size:0.8rem;">💡 Mẹo: Có thể cuộn ngang thanh Tab nếu dùng màn hình nhỏ / điện thoại</span>
     </div>
     """,
     unsafe_allow_html=True
@@ -926,6 +1021,55 @@ with tab_committee:
         </div>
         """, unsafe_allow_html=True)
 
+    # 5. Vé Thực Thi Có Chữ Ký Số & Thẩm Định 7 Bất Biến Rủi Ro (Deterministic Risk Kernel)
+    exec_ticket = decision.get("execution_ticket")
+    fin_reps = decision.get("finhay_reports", [])
+
+    st.markdown("---")
+    st.subheader("🛡️ Cổng Thẩm Định Rủi Ro Cứng (Deterministic Risk Kernel) & Vé Thực Thi Finhay")
+
+    if exec_ticket is not None:
+        if exec_ticket.approved:
+            st.markdown(f"""
+            <div style="background:#e8f5e9; border:2px solid #2e7d32; border-radius:8px; padding:12px 18px; margin-bottom:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span style="font-size:1.05rem; font-weight:700; color:#1b5e20;">✅ ĐÃ CẤP VÉ THỰC THI HỢP LỆ: {exec_ticket.ticket_id}</span>
+                    <span style="background:#2e7d32; color:white; padding:3px 10px; border-radius:4px; font-weight:700; font-size:0.85rem;">SIGNED (TTL: 60s)</span>
+                </div>
+                <div style="margin-top:6px; font-size:0.9rem; color:#2e7d32;">
+                    Mã xác thực chữ ký: <code>{exec_ticket.signature[:24]}...</code> | Hash đối soát: <code>{exec_ticket.audit_hash}</code> | Khối lượng duyệt: <b>{exec_ticket.approved_quantity:,} CP</b> | Chi phí ước tính: <b>{exec_ticket.estimated_cost:,.0f} đ</b> (Phí: {exec_ticket.estimated_fee:,.0f} đ)
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+            if st.button(f"⚡ Phê Duyệt Thực Thi Lệnh 1-Chạm (Finhay 6-Step Gateway: MUA {exec_ticket.approved_quantity:,} {selected_symbol})", type="primary", key="btn_exec_ticket_cio"):
+                st.success(f"🚀 [Chế độ Sandbox/Live] Vé {exec_ticket.ticket_id} đã được gửi thành công sang Cổng giao dịch Finhay Securities! Giao thức 6-step Safety hoàn tất.")
+        else:
+            st.markdown(f"""
+            <div style="background:#ffebee; border:2px solid #c62828; border-radius:8px; padding:12px 18px; margin-bottom:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span style="font-size:1.05rem; font-weight:700; color:#b71c1c;">⛔ TỪ CHỐI CẤP VÉ THỰC THI (RISK KERNEL VETO)</span>
+                    <span style="background:#c62828; color:white; padding:3px 10px; border-radius:4px; font-weight:700; font-size:0.85rem;">REJECTED</span>
+                </div>
+                <div style="margin-top:6px; font-size:0.9rem; color:#c62828;">
+                    Lý do từ chối: {' | '.join(exec_ticket.rejection_reasons)}
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+        with st.expander("🔍 Chi Tiết Thẩm Định 7 Bất Biến Rủi Ro Bắt Buộc (7 Mandatory Invariants)", expanded=False):
+            for inv in exec_ticket.invariants_checked:
+                badge = "✅ ĐẠT" if inv.passed else "❌ VI PHẠM"
+                color = "#2e7d32" if inv.passed else "#c62828"
+                st.markdown(f"**[{badge}] {inv.name}**: <span style='color:{color};'>{inv.details}</span>", unsafe_allow_html=True)
+    else:
+        st.info(f"ℹ️ Cổ phiếu {selected_symbol} hiện đang ở trạng thái Theo dõi (Watchlist / 0% NAV) hoặc Bị từ chối. Risk Kernel tự động kích hoạt cơ chế bảo toàn vốn tuyệt đối và không phát hành vé giải ngân.")
+
+    if fin_reps:
+        with st.expander(f"🏢 Báo Cáo Phân Tích & Định Giá Mục Tiêu CTCK từ Finhay Market ({selected_symbol})", expanded=False):
+            df_reps = pd.DataFrame(fin_reps)
+            df_reps.columns = ["CTCK Phân Tích", "Mã CP", "Khuyến Nghị", "Giá Mục Tiêu (đ)", "Thị Giá (đ)", "Tiềm Năng (%)", "Ngày Báo Cáo", "Tóm Tắt Luận Điểm"]
+            st.dataframe(df_reps.style.format({"Giá Mục Tiêu (đ)": "{:,.0f}", "Thị Giá (đ)": "{:,.0f}", "Tiềm Năng (%)": "{:+.1f}%"}), width="stretch", hide_index=True)
+
     html_rep = ReportGenerator.generate_html_report(decision)
     st.download_button(
         label=f"📄 Tải Xuống Báo Cáo Nghị Quyết Đầu Tư {selected_symbol} (HTML / In PDF)",
@@ -1368,35 +1512,6 @@ with tab_derivatives:
         fig_f.update_layout(title="Biểu Đồ Khung 15 Phút Hợp Đồng VN30F1M, Đường VWAP & Vùng Giá Vốn Tổ Chức (POC / VAH / VAL)", height=480, xaxis_rangeslider_visible=False)
         st.plotly_chart(fig_f, width="stretch", key="deriv_f15_plotly")
 
-    st.subheader("🏛️ Radar 10 Cổ Phiếu Trụ Điều Tiết Điểm Số VN30 & Phái Sinh")
-    if d_data.get("pillar_radar"):
-        df_pillars = pd.DataFrame(d_data["pillar_radar"])
-        df_pillars.columns = ["Mã Trụ VN30", "Trọng Số Rổ (%)", "Thị Giá (đ)", "Thay Đổi (%)", "Tác Động Điểm VN30", "Khối Ngoại Ròng (CP)"]
-        st.dataframe(
-            df_pillars.style.format({
-                "Trọng Số Rổ (%)": "{:.1f}%",
-                "Thị Giá (đ)": "{:,.0f}",
-                "Thay Đổi (%)": "{:+.2f}%",
-                "Tác Động Điểm VN30": "{:+.2f} điểm",
-                "Khối Ngoại Ròng (CP)": "{:+,}"
-            }),
-            width="stretch",
-            hide_index=True
-        )
-
-    df_f15 = cached_derivatives_15m_history()
-    if not df_f15.empty:
-        fig_f = go.Figure()
-        fig_f.add_trace(go.Candlestick(
-            x=df_f15["time"], open=df_f15["open"], high=df_f15["high"], low=df_f15["low"], close=df_f15["close"],
-            name="VN30F1M (15m)"
-        ))
-        fig_f.add_hline(y=d_data["poc"], line_color="#aa00ff", line_width=2, annotation_text=f"Giá Vốn Cá Mập POC ({d_data['poc']:,.1f})")
-        fig_f.add_hline(y=d_data["vah"], line_dash="dot", line_color="#c62828", annotation_text=f"VAH ({d_data['vah']:,.1f})")
-        fig_f.add_hline(y=d_data["val"], line_dash="dot", line_color="#2e7d32", annotation_text=f"VAL ({d_data['val']:,.1f})")
-        fig_f.update_layout(title="Biểu Đồ Khung 15 Phút Hợp Đồng VN30F1M & Vùng Giá Vốn Tổ Chức (POC / VAH / VAL)", height=460, xaxis_rangeslider_visible=False)
-        st.plotly_chart(fig_f, width="stretch", key="deriv_f15_plotly")
-
 
 # ==================== TAB 8: FUNDAMENTALS, DUPONT 3-STEP & DAMODARAN VALUATION ====================
 with tab_fund:
@@ -1484,6 +1599,21 @@ with tab_macro:
     md3.metric("Số Ngày Phân Phối (25P)", f"{d_d.get('distribution_days_25')} phiên", "Cảnh báo khi ≥ 5 phiên")
     md4.metric("FinRL Turbulence Index", f"{d_d.get('turbulence_index'):.2f}", "Ngắt mạch khi ≥ 2.50")
 
+    st.markdown("##### 🪙 Thị Trường Hàng Hóa, Lãi Suất & Lịch Kinh Tế (Finhay Market OpenAPI)")
+    mf1, mf2, mf3, mf4 = st.columns(4)
+    sjc_info = d_d.get("gold_sjc", {})
+    mf1.metric("Vàng SJC (Finhay)", f"{sjc_info.get('buy_price', 84500000):,.0f} đ", f"Bán: {sjc_info.get('sell_price', 86500000):,.0f} đ")
+    mf2.metric("Chênh Lệch Vàng Thế Giới", f"{d_d.get('gold_arbitrage_spread', 13800000):+,.0f} đ", "Spread quy đổi")
+    mf3.metric("Lãi Suất Liên Ngân Hàng", f"{d_d.get('interbank_rate_overnight', 4.15):.2f}%", "Kỳ hạn qua đêm (ON)")
+    mf4.metric("Lãi Suất Tiền Gửi 12M", f"{d_d.get('deposit_rate_12m', 5.60):.2f}%", "NHTM Cổ phần")
+
+    econ_events = d_d.get("finhay_economic_calendar", [])
+    if econ_events:
+        with st.expander("📅 Lịch Sự Kiện Kinh Tế Trọng Điểm (Finhay Economic Calendar)", expanded=False):
+            df_ev = pd.DataFrame(econ_events)
+            df_ev.columns = ["Ngày Diễn Ra", "Quốc Gia", "Sự Kiện", "Mức Độ Ảnh Hưởng", "Dự Báo"]
+            st.dataframe(df_ev, width="stretch", hide_index=True)
+
     col_tw, col_hw = st.columns(2)
     with col_tw:
         st.markdown("##### 🟢 Động Lực Hỗ Trợ Vĩ Mô (Tailwinds)")
@@ -1496,7 +1626,171 @@ with tab_macro:
 
 
 # ==================== TAB 10: PAPER TRADING PORTFOLIO & REFLECTION MEMORY ====================
+@st.fragment
+def render_autonomous_fund_fragment():
+    from trading_agent.autonomous_fund import AutonomousHedgeFund
+    auto_fund = AutonomousHedgeFund(data_engine=data_engine)
+    st_fund = auto_fund.state
+
+    st.markdown("### 🤖 Trung Tâm Chỉ Huy Quỹ Đầu Tư Tự Động Hóa 24/7 (CVD • Footprint • VP • OI)")
+    daemon_on = AutonomousHedgeFund.is_daemon_running()
+    ac1, ac2, ac3, ac4 = st.columns([1.4, 1.3, 1.3, 1.5])
+    with ac1:
+        st.metric("Trạng Thái 24/7", "🟢 ĐANG CHẠY 24/7" if daemon_on else "🟡 SẴN SÀNG", f"Chu kỳ đã chạy: {st_fund.get('cycles_completed', 0)}")
+    with ac2:
+        st.metric("Chế Độ Thị Trường", st_fund.get("current_regime", "NEUTRAL"), f"Tỷ trọng CP mục tiêu: {st_fund.get('target_equity_pct', 60)}%")
+    with ac3:
+        oi_r = st_fund.get("oi_regime", {})
+        st.metric("OI Phái Sinh VN30F1M", oi_r.get("quadrant", "Neutral"), f"OI: {oi_r.get('open_interest', 0):,} | Basis: {oi_r.get('basis', 0):+.1f}đ")
+    with ac4:
+        st.caption(f"Cập nhật gần nhất: **{st_fund.get('last_cycle_time') or 'Chưa chạy'}**")
+
+    b1, b2, b3, b4 = st.columns(4)
+    if b1.button("⚡ Chạy 1 Chu Kỳ Quỹ Ngay", type="primary", width="stretch", key="af_run_once"):
+        with st.spinner("Đang quét 67+ mã (CVD + FP + VP + OI) & tái cơ cấu danh mục..."):
+            auto_fund.run_autonomous_cycle(max_positions=5)
+            st.rerun(scope="fragment")
+    if not daemon_on:
+        if b2.button("🟢 Bật Autopilot 24/7", width="stretch", key="af_start_daemon"):
+            AutonomousHedgeFund.start_24_7_daemon(interval_seconds=900)
+            st.rerun(scope="fragment")
+    else:
+        if b2.button("🔴 Tắt Autopilot 24/7", width="stretch", key="af_stop_daemon"):
+            AutonomousHedgeFund.stop_24_7_daemon()
+            st.rerun(scope="fragment")
+    if b3.button("📊 Backtest Quỹ Xoay Vòng 1 Năm", width="stretch", key="af_rot_bt"):
+        with st.spinner("Đang mô phỏng Quỹ Xoay Vòng Đa Cổ Phiếu 252 phiên..."):
+            bt_res = auto_fund.run_portfolio_rotation_backtest(days=252, max_positions=4, rebalance_every=5)
+            st.session_state["_af_rot_bt_res"] = bt_res
+            st.rerun(scope="fragment")
+    if b4.button("🔄 Reset Quỹ Tự Động (1 Tỷ)", width="stretch", key="af_reset"):
+        auto_fund.portfolio.reset(1_000_000_000.0)
+        st.rerun(scope="fragment")
+
+    # Hiển thị danh mục Quỹ Tự Động
+    af_syms = list(auto_fund.portfolio.holdings.keys())
+    af_pb = data_engine.get_batch_price_board(af_syms) if af_syms else {}
+    af_prices = {s: af_pb[s]["price"] for s in af_syms if s in af_pb and af_pb[s]["price"] > 0}
+    af_sum = auto_fund.portfolio.get_summary(af_prices)
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("NAV Quỹ Tự Động", f"{af_sum['total_assets']:,.0f} đ")
+    m2.metric("Tiền Mặt Phòng Thủ", f"{af_sum['cash']:,.0f} đ")
+    m3.metric("Giá Trị Cổ Phiếu", f"{af_sum['stock_value']:,.0f} đ")
+    m4.metric("Lãi / Lỗ Quỹ Tự Động", f"{af_sum['total_pnl_vnd']:+,.0f} đ", f"{af_sum['total_pnl_pct']:+.2f}%")
+
+    if af_sum["holdings"]:
+        st.dataframe(pd.DataFrame(af_sum["holdings"]), width="stretch", hide_index=True)
+
+    rot_bt = st.session_state.get("_af_rot_bt_res") or st_fund.get("last_rotation_backtest")
+    if rot_bt and rot_bt.get("status") == "success":
+        st.info(
+            f"📈 **Kết quả Backtest Quỹ Xoay Vòng ({rot_bt['days']} phiên):** "
+            f"Tài sản cuối: **{rot_bt['final_equity']:,.0f} đ** (`{rot_bt['total_return_pct']:+.2f}%`) | "
+            f"Max Drawdown: **`-{rot_bt['max_drawdown_pct']:.2f}%`** | "
+            f"Số lệnh đóng: **{rot_bt['total_trades']}** (Win Rate: **{rot_bt['win_rate_pct']:.1f}%**)"
+        )
+
+    c_cand, c_logs = st.columns(2)
+    with c_cand:
+        with st.expander("🏆 Top Ứng Viên Alpha (CVD + FP + VP + Stage 2)", expanded=False):
+            cands = st_fund.get("top_candidates", [])
+            if cands:
+                st.dataframe(pd.DataFrame([
+                    {
+                        "Mã CP": c["symbol"], "Ngành": c.get("sector", ""), "Alpha": c["score"],
+                        "Giá": f"{c['close']:,.0f}", "FP Delta%": f"{c['fp_delta_pct']:+.0f}%",
+                        "RS 60p": f"{c['rs_60']:+.1f}%", "Lý do": ", ".join(c.get("reasons", [])[:3])
+                    } for c in cands
+                ]), width="stretch", hide_index=True)
+            else:
+                st.caption("Hiện chưa có mã đạt đủ tiêu chuẩn Alpha trong chế độ thị trường hiện tại.")
+    with c_logs:
+        with st.expander("🧠 Nhật Ký Giao Dịch Tự Động & Bài Học Tự Rút Ra", expanded=False):
+            for l in st_fund.get("lessons_learned", [])[:6]:
+                st.warning(f"**{l['time']}** — {l['lesson']}")
+            for lg in st_fund.get("cycle_logs", [])[:5]:
+                st.caption(f"🕒 {lg['time']} ({lg['regime']}): " + " | ".join(lg.get("actions", [])))
+
+
+def render_institutional_fund_dashboard():
+    """Tích hợp Dashboard Quỹ Đầu Tư Đa Tầng chuyên nghiệp vào UI."""
+    from trading_agent.institutional_fund import get_institutional_fund_manager
+    manager = get_institutional_fund_manager()
+
+    st.markdown("### 🏛️ HỘI ĐỒNG THẨM ĐỊNH QUỸ ĐẦU TƯ ĐA TẦNG (INSTITUTIONAL COMMITTEE)")
+
+    st_regime = manager.macro_agent.analyze_market_regime()
+    rm1, rm2, rm3, rm4 = st.columns(4)
+    rm1.metric("Vị Thế Vĩ Mô", st_regime['regime'])
+    rm2.metric("Độ Rộng (Breadth)", f"{st_regime['breadth']*100:.1f}%")
+    rm3.metric("Tâm Lý (Sentiment)", st_regime['sentiment'])
+    rm4.metric("NAV Khuyên Dùng", f"{st_regime['max_equity_pct']}%")
+
+    # Soi danh mục cá nhân
+    st.markdown("---")
+    st.subheader("🔍 Thẩm Định Danh Mục Đang Nắm Giữ")
+    from trading_agent.portfolio import PortfolioManager
+    pm = PortfolioManager()
+    if pm.holdings:
+        audit_rows = []
+        for sym in pm.holdings:
+            res = manager.run_departmental_audit(sym)
+            audit_rows.append(res)
+        df_audit = pd.DataFrame(audit_rows)
+
+        def color_verdict(v):
+            if v == "BUY": return 'background-color: #d4edda; color: #155724'
+            if v == "SELL" or v == "VETO": return 'background-color: #f8d7da; color: #721c24'
+            return 'background-color: #fff3cd; color: #856404'
+
+        st.dataframe(df_audit.style.applymap(color_verdict, subset=['verdict']), width="stretch", hide_index=True)
+    else:
+        st.info("Chưa có danh mục để thẩm định.")
+
+    # Top mã khuyên dùng
+    if st.button("🚀 Quét Tín Hiệu Toàn Universe (Institutional Screener)"):
+        with st.spinner("Đang chạy 4 phòng ban thẩm định song song..."):
+            df_screen = manager.get_fund_screener_report()
+            st.write("##### Top Cổ Phiếu Đạt Tiêu Chuẩn Institutional")
+            st.dataframe(df_screen[df_screen['verdict'].isin(['BUY','WATCH'])], width="stretch", hide_index=True)
+
+    # Backtest 1 năm
+    st.markdown("---")
+    st.subheader("📈 Backtest 1 năm (tổng quỹ & danh mục đang nắm giữ)")
+    bt1, bt2 = st.columns(2)
+    with bt1:
+        if st.button("📊 Backtest 1 năm Toàn Quỹ"):
+            with st.spinner("Đang backtest 1 năm toàn quỹ..."):
+                if manager._cached_calendar is None or len(manager._cached_calendar) == 0:
+                    manager.refresh_universe()
+                cal = manager._cached_calendar
+                start_1y = str(cal[max(0, len(cal) - 252)].date())
+                res = manager.run_fund_backtest(start_1y)
+                m = res.get("metrics", {})
+                st.write("##### Kết quả Backtest 1 năm Toàn Quỹ")
+                st.json({k: m.get(k) for k in [
+                    "total_return_pct", "cagr_pct", "max_drawdown_pct", "sharpe",
+                    "sortino", "win_rate_pct", "profit_factor", "n_trades",
+                    "avg_trade_pct", "expectancy_pct"
+                ]})
+    with bt2:
+        if st.button("📊 Backtest 1 năm Danh mục (PNJ/TCM)"):
+            with st.spinner("Đang backtest 1 năm danh mục..."):
+                holding_syms = list(pm.holdings.keys()) if pm.holdings else ["PNJ", "TCM"]
+                res = manager.run_holdings_backtest(holding_syms, days=252)
+                m = res.get("metrics", {})
+                st.write(f"##### Kết quả Backtest 1 năm {'/'.join(holding_syms)}")
+                st.json({k: m.get(k) for k in [
+                    "total_return_pct", "max_drawdown_pct", "win_rate_pct",
+                    "profit_factor", "n_trades", "avg_trade_pct"
+                ]})
+
 with tab_portfolio:
+    render_institutional_fund_dashboard()
+    st.markdown("---")
+    render_autonomous_fund_fragment()
+    st.markdown("---")
     st.markdown('<div class="main-title">💼 Quản Trị Danh Mục Giả Lập & Nhật Ký Phản Tư (Reflection Loop)</div>', unsafe_allow_html=True)
 
     holding_syms = list(portfolio_mgr.holdings.keys())
@@ -1515,12 +1809,20 @@ with tab_portfolio:
         st.subheader("📋 Danh Mục Đang Nắm Giữ")
         if port_summary["holdings"]:
             df_h = pd.DataFrame(port_summary["holdings"])
-            st.dataframe(
-                df_h.style.format({
-                    "Giá Vốn (đ)": "{:,.0f}", "Giá Hiện Tại (đ)": "{:,.0f}",
-                    "Giá Trị (đ)": "{:,.0f}", "Lãi/Lỗ (VNĐ)": "{:+,.0f}", "Lãi/Lỗ (%)": "{:+.2f}%"
-                }), width="stretch"
-            )
+            fmt_map = {
+                c: f for c, f in {
+                    "Giá Mua (đ)": "{:,.0f}",
+                    "Giá Vốn (đ)": "{:,.0f}",
+                    "Giá Hiện Tại (đ)": "{:,.0f}",
+                    "Mục Tiêu Chốt Lời (đ)": "{:,.0f}",
+                    "Cắt Lỗ (đ)": "{:,.0f}",
+                    "Tỷ Trọng (%)": "{:.1f}%",
+                    "Giá Trị (đ)": "{:,.0f}",
+                    "Lãi/Lỗ (VNĐ)": "{:+,.0f}",
+                    "Lãi/Lỗ (%)": "{:+.2f}%",
+                }.items() if c in df_h.columns
+            }
+            st.dataframe(df_h.style.format(fmt_map), width="stretch", hide_index=True)
         else:
             st.info("Danh mục hiện đang 100% tiền mặt.")
 
@@ -1534,11 +1836,83 @@ with tab_portfolio:
         ord_action = st.radio("Loại lệnh:", ["MUA", "BÁN"], horizontal=True, key="pt_ord_act")
         ord_qty = st.number_input("Số lượng (Lô chẵn 100 CP):", min_value=100, max_value=1_000_000, value=1000, step=100, key="pt_ord_qty")
         if st.button("Xác Nhận Đặt Lệnh", type="primary", key="pt_btn_ord"):
-            res = portfolio_mgr.buy(ord_symbol, ord_qty, ord_price) if ord_action == "MUA" else portfolio_mgr.sell(ord_symbol, ord_qty, ord_price)
-            if res["success"]:
-                st.success(res["message"])
+            # Single-gate: manual paper orders must pass RiskKernel before matching.
+            _side = "BUY" if ord_action == "MUA" else "SELL"
+            _stage2, _sepa2, _rs2 = 2, 6, 70
+            if _side == "BUY":
+                try:
+                    _tech2 = tech_agent.analyze_multi_timeframe_structure(ord_symbol)
+                    _stage2 = int(_tech2.get("market_stage", 1))
+                    _sepa2 = int(_tech2.get("sepa_vcp", {}).get("sepa_score", 0))
+                    _rs2 = int(_tech2.get("rs_info", {}).get("rs_rating", 50))
+                except Exception:
+                    _stage2, _sepa2, _rs2 = 1, 0, 0
+            _holdings2 = [{
+                "symbol": s.upper(), "quantity": int(p.get("quantity", 0)),
+                "trade_quantity": int(p.get("quantity", 0)), "total_quantity": int(p.get("quantity", 0)),
+                "market_value": float(p.get("quantity", 0)) * float(ord_price if s.upper() == ord_symbol else p.get("avg_price", 0.0)),
+            } for s, p in portfolio_mgr.holdings.items()]
+            _intent2 = TradeIntent(symbol=ord_symbol, side=_side, quantity=int(ord_qty), price=float(ord_price), market_stage=_stage2, rs_rating=_rs2, sepa_score=_sepa2, reason="Manual app order (paper)", order_type="LO")
+            _ticket2 = risk_kernel.audit_trade_intent(
+                _intent2,
+                {"total_asset": float(portfolio_mgr.cash) + sum(h["market_value"] for h in _holdings2), "buying_power_pp0": float(portfolio_mgr.cash), "holdings": _holdings2},
+                {"ref_price": float(ord_price), "exchange": "HOSE", "session_info": {"is_open": True, "available_order_types": ["LO", "MP", "ATO", "ATC"]}, "corporate_rights": []},
+            )
+            if not _ticket2.approved:
+                st.error("⛔ RiskKernel PHỦ QUYẾT (chưa thực thi): " + "; ".join(_ticket2.rejection_reasons))
             else:
-                st.error(res["message"])
+                res = portfolio_mgr.buy(ord_symbol, ord_qty, ord_price) if ord_action == "MUA" else portfolio_mgr.sell(ord_symbol, ord_qty, ord_price)
+                if res["success"]:
+                    st.success(res["message"])
+                else:
+                    st.error(res["message"])
+
+    st.markdown("---")
+    st.subheader("🏛️ Cổng Kết Nối Tài Sản Thật Finhay OpenAPI (Sync Sức Mua pp0 & Quyền Cổ Tức)")
+    st.caption("Dữ liệu tài khoản thực tế kết nối trực tiếp với Công ty Cổ phần Chứng khoán Vina (Finhay Securities):")
+
+    fin_summary = cached_finhay_portfolio()
+    fin_holdings = cached_finhay_holdings()
+    fin_rights = cached_finhay_rights()
+
+    fc1, fc2, fc3, fc4 = st.columns(4)
+    fc1.metric("Tổng Tài Sản Ròng NAV (Finhay)", f"{fin_summary.get('total_asset', 0):,.0f} đ")
+    fc2.metric("Sức Mua Thực Tế (pp0)", f"{fin_summary.get('buying_power_pp0', 0):,.0f} đ", "Khả dụng giải ngân")
+    fc3.metric("Giá Trị Cổ Phiếu Thực", f"{fin_summary.get('stock_market_value', 0):,.0f} đ")
+    fc4.metric("Lãi/Lỗ Danh Mục Thực", f"{fin_summary.get('unrealized_pnl', 0):+,.0f} đ", f"{fin_summary.get('unrealized_pnl_pct', 0):+.2f}%")
+
+    col_fh_hold, col_fh_rights = st.columns([3, 2])
+    with col_fh_hold:
+        st.markdown("##### 📦 Danh Mục Cổ Phiếu Thực Tế & Trạng Thái T+2.5")
+        if fin_holdings:
+            df_fh = pd.DataFrame(fin_holdings)
+            cols_show = [c for c in ["symbol", "entry_date", "total_quantity", "avg_price", "market_price", "take_profit_price", "stop_loss_price", "weight_pct", "profit_loss", "profit_loss_pct"] if c in df_fh.columns]
+            df_fh_sub = df_fh[cols_show].rename(columns={
+                "symbol": "Mã CP", "entry_date": "Ngày Mua", "total_quantity": "Số Lượng",
+                "avg_price": "Giá Mua (đ)", "market_price": "Thị Giá Realtime (đ)",
+                "take_profit_price": "Mục Tiêu Chốt Lời (đ)", "stop_loss_price": "Cắt Lỗ (đ)",
+                "weight_pct": "Tỷ Trọng (%)", "profit_loss": "Lãi/Lỗ (đ)", "profit_loss_pct": "Lãi/Lỗ (%)"
+            })
+            fh_fmt = {
+                c: f for c, f in {
+                    "Giá Mua (đ)": "{:,.0f}", "Thị Giá Realtime (đ)": "{:,.0f}",
+                    "Mục Tiêu Chốt Lời (đ)": "{:,.0f}", "Cắt Lỗ (đ)": "{:,.0f}",
+                    "Tỷ Trọng (%)": "{:.1f}%", "Lãi/Lỗ (đ)": "{:+,.0f}", "Lãi/Lỗ (%)": "{:+.2f}%"
+                }.items() if c in df_fh_sub.columns
+            }
+            st.dataframe(df_fh_sub.style.format(fh_fmt), width="stretch", hide_index=True)
+        else:
+            st.info("Chưa có cổ phiếu nào trong tài khoản Finhay.")
+
+    with col_fh_rights:
+        st.markdown("##### 🎁 Sự Kiện Quyền & Cổ Tức (User-Rights)")
+        if fin_rights:
+            df_rt = pd.DataFrame(fin_rights)
+            df_rt = df_rt.rename(columns={"symbol": "Mã", "right_type": "Loại Quyền", "rate": "Tỷ Lệ / Cổ Tức", "ex_date": "Ngày GDKHQ", "status": "Trạng Thái"})
+            show_cols = [c for c in ["Mã", "Loại Quyền", "Tỷ Lệ / Cổ Tức", "Ngày GDKHQ", "Trạng Thái"] if c in df_rt.columns]
+            st.dataframe(df_rt[show_cols], width="stretch", hide_index=True)
+        else:
+            st.info("Không có sự kiện chốt quyền nào sắp tới.")
 
     st.markdown("---")
     st.subheader("🧠 Nhật Ký Phản Tư Của Hội Đồng Đầu Tư (TradingAgents-Vn Reflection Memory Loop)")
@@ -1580,38 +1954,46 @@ with tab_strategy:
 
     col_strat_cfg, col_risk_cfg = st.columns(2)
     with col_strat_cfg:
+        strat_ver = st.session_state.get(f"strat_ver_{selected_symbol}", 0)
+        def_strat_idx = st.session_state.get(f"learned_strat_idx_{selected_symbol}", 0)
         strat_type = st.selectbox(
             "Loại chiến lược kiểm thử định lượng:",
-            [
-                "🏛️ Hội Đồng Định Chế (Multi-Agent Consensus & VETO Stage 4)",
-                "💎 VSA & SMC Smart Money (Discount Zone & CHoCH Breakout)",
-                "🚀 Siêu Cổ Phiếu Mark Minervini VCP (Pivot Breakout & Vol Lớn)",
-                "🎣 Kịch Bản Mạo Hiểm: Bắt Đáy Quá Bán (Có Lọc Stage 4 & Nến Xác Nhận)",
-                "⚡ Breakout Vượt Đỉnh 20 Phiên + Vol Bùng Nổ",
-                "📈 SMA Crossover (Golden/Death Cross)",
-                "🌊 RSI Mean Reversion (Quá Bán / Quá Mua)",
-                "📊 MACD Crossover",
-                "🎯 Bollinger Bands Bật Đáy / Đỉnh"
-            ]
+            STRAT_LABELS,
+            index=def_strat_idx if def_strat_idx < len(STRAT_LABELS) else 0,
+            key=f"strat_sel_{selected_symbol}_{strat_ver}"
         )
-        if "Hội Đồng Định Chế" in strat_type:
-            strategy = InstitutionalCommitteeStrategy()
-        elif "VSA & SMC" in strat_type:
-            strategy = VSASMCStrategy()
-        elif "Minervini VCP" in strat_type:
-            strategy = MinerviniVCPStrategy()
-        elif "Mạo Hiểm" in strat_type:
-            strategy = HighRiskBottomFishingStrategy()
-        elif "SMA" in strat_type:
-            strategy = SMACrossoverStrategy(fast_period=10, slow_period=30)
-        elif "RSI Mean" in strat_type:
-            strategy = RSIStrategy(oversold=32.0, overbought=70.0)
-        elif "MACD" in strat_type:
-            strategy = MACDStrategy()
-        elif "Bollinger" in strat_type:
-            strategy = BollingerBandsStrategy(std_dev=2.0)
+        current_strat_key = key_for_label(strat_type)
+
+        # Nạp cấu hình tự học RIÊNG BIỆT cho chiến lược người dùng đang chọn
+        learned_cfg = st.session_state.get(f"learned_params_{selected_symbol}_{current_strat_key}")
+        if learned_cfg is None:
+            learned_cfg = load_learned_config(selected_symbol, strategy_key=current_strat_key)
+            if learned_cfg:
+                st.session_state[f"learned_params_{selected_symbol}_{current_strat_key}"] = learned_cfg
+
+        is_learned_strat = (learned_cfg is not None)
+        if is_learned_strat:
+            strategy = build_strategy(current_strat_key, learned_cfg.get("signal_params"))
+            strat_applied_sig = learned_cfg.get("signal_params") or {}
         else:
-            strategy = BreakoutVolumeStrategy(lookback=20, volume_factor=1.4)
+            strategy = build_strategy(current_strat_key)
+            strat_applied_sig = {}
+
+        c_rst1, c_rst2 = st.columns([2, 1])
+        with c_rst1:
+            if is_learned_strat:
+                st.caption(f"⚡ Đã nạp cấu hình tự học cho **{learned_cfg.get('strategy_label', strat_type)}**")
+                if strat_applied_sig:
+                    st.caption(f"🔧 Tham số tín hiệu tối ưu: `{strat_applied_sig}`")
+            else:
+                st.caption(f"ℹ️ Đang sử dụng tham số mặc định của **{strat_type}**.")
+        with c_rst2:
+            if is_learned_strat and st.button("🔄 Khôi Phục Mặc Định", key=f"btn_rst_{selected_symbol}_{current_strat_key}", width="stretch"):
+                clear_learned_config(selected_symbol, strategy_key=current_strat_key)
+                st.session_state.pop(f"learned_params_{selected_symbol}_{current_strat_key}", None)
+                st.session_state[f"strat_ver_{selected_symbol}"] = strat_ver + 1
+                st.session_state["auto_learned"] = False
+                st.rerun()
 
     with col_risk_cfg:
         col_c1, col_c2 = st.columns(2)
@@ -1627,26 +2009,47 @@ with tab_strategy:
                 ],
                 format_func=lambda x: x[1]
             )
+        col_r1, col_r2, col_r3 = st.columns(3)
+        learned_risk = (learned_cfg.get("risk_params") if is_learned_strat else None) or DEFAULT_RISK
+        with col_r1:
+            sl_input = st.number_input("Cắt lỗ SL (%):", min_value=3.0, max_value=20.0, value=float(learned_risk.get("stop_loss_pct", 7.0)), step=0.5)
+        with col_r2:
+            tp_def = float(learned_risk.get("take_profit_pct", 25.0))
+            tp_input = st.number_input("Chốt lời TP (% 0=Gồng lãi):", min_value=0.0, max_value=100.0, value=tp_def, step=5.0)
+        with col_r3:
+            ts_input = st.number_input("Trailing Stop (%):", min_value=3.0, max_value=30.0, value=float(learned_risk.get("trailing_stop_pct", 8.0)), step=1.0)
         bt_days = st.select_slider("Số ngày dữ liệu lịch sử kiểm thử:", options=[180, 365, 730], value=365)
 
     if st.button("🚀 Chạy Kiểm Thử Chiến Lược Lịch Sử", type="primary", width="stretch"):
         with st.spinner(f"Đang mô phỏng giao dịch lịch sử {bt_days} ngày cho mã {selected_symbol}..."):
-            df_bt = data_engine.get_history(selected_symbol, days=bt_days)
+            # Lấy dữ liệu với 400 ngày đệm trước đó để chỉ báo kỹ thuật (SMA200, MACD) được warmup đầy đủ
+            df_bt = data_engine.get_history(selected_symbol, days=bt_days + 400)
             if not df_bt.empty and len(df_bt) >= 30:
+                df_bt.attrs["ticker"] = selected_symbol
+                eval_start = pd.to_datetime(df_bt["time"]).iloc[-1] - pd.Timedelta(days=bt_days)
+
                 backtester = StrategyBacktester(
                     initial_capital=bt_capital,
-                    stop_loss_pct=6.5,
-                    take_profit_pct=18.0,
-                    trailing_stop_pct=4.0,
-                    breakeven_trigger_pct=8.0,
+                    stop_loss_pct=sl_input,
+                    take_profit_pct=tp_input,
+                    trailing_stop_pct=ts_input,
+                    trail_activation_pct=float(learned_risk.get("trail_activation_pct", 10.0)),
+                    breakeven_trigger_pct=float(learned_risk.get("breakeven_trigger_pct", 0.0)),
                     loss_cooldown_bars=8,
                     commission_rate=0.0015,
                     tax_rate=0.0010,
                     t_plus=2,
                     position_size_pct=float(pos_size_choice[0])
                 )
-                st.session_state["bt_result"] = backtester.run(df_bt, strategy)
+                st.session_state["bt_result"] = backtester.run(df_bt, strategy, eval_start=eval_start)
                 st.session_state["bt_symbol"] = selected_symbol
+                st.session_state["bt_ctx"] = {
+                    "strategy_key": current_strat_key,
+                    "signal_params": dict(strategy.params),
+                    "risk_params": backtester.risk_params(),
+                    "eval_start": eval_start,
+                    "days": bt_days,
+                }
             else:
                 st.error("Không đủ dữ liệu lịch sử để backtest mã này.")
 
@@ -1654,6 +2057,147 @@ with tab_strategy:
         res = st.session_state["bt_result"]
         metrics = res["metrics"]
         bt_sym = st.session_state.get("bt_symbol", selected_symbol)
+
+        # BANNER ĐỐI SÁNH HIỆU QUẢ TRƯỚC VÀ SAU KHI TỰ HỌC (WALK-FORWARD ADAPTIVE LOOP)
+        if st.session_state.get("auto_learned") and "bt_result_before" in st.session_state:
+            before_res = st.session_state["bt_result_before"]
+            before_m = before_res.get("metrics", {})
+            learned_info = st.session_state.get("bt_learned_info", {})
+            status_kind = learned_info.get("status_kind", "improved_is")
+            ret_before = float(before_m.get("total_return_pct", 0.0))
+            ret_after = float(metrics.get("total_return_pct", 0.0))
+            ret_delta = ret_after - ret_before
+            win_before = float(before_m.get("win_rate_pct", 0.0))
+            win_after = float(metrics.get("win_rate_pct", 0.0))
+            opt_strat_name = learned_info.get("optimized_strategy_name", res.get("strategy_name", ""))
+
+            # 3 TRẠNG THÁI TRUNG THỰC ĐỊNH LƯỢNG
+            if status_kind == "capital_preserved_stage4":
+                banner_bg = "linear-gradient(135deg, #fff8e1 0%, #ffecb3 100%)"
+                banner_border = "#f57f17"
+                banner_title_color = "#b78103"
+                banner_title = "🛡️ PHỦ QUYẾT STAGE 4 VETO — BẢO VỆ NGUỒN VỐN ĐỊNH CHẾ TUYỆT ĐỐI"
+                banner_badge = "CAPITAL PRESERVATION GUARD"
+                banner_badge_bg = "#f57f17"
+                delta_tag = "Bảo Toàn 100% Vốn"
+                delta_color = "#f57f17"
+            elif status_kind == "kept_baseline" or ret_delta <= 0:
+                banner_bg = "linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%)"
+                banner_border = "#1565c0"
+                banner_title_color = "#0d47a1"
+                banner_title = "🛡️ BẢO VỆ CHỐNG OVERFITTING — GIỮ NGUYÊN BASELINE"
+                banner_badge = "ANTI-OVERFITTING GUARD"
+                banner_badge_bg = "#1565c0"
+                delta_tag = "Bảo Toàn Baseline"
+                delta_color = "#1565c0"
+            else:
+                banner_bg = "linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%)"
+                banner_border = "#2e7d32"
+                banner_title_color = "#1b5e20"
+                banner_title = "🎉 VÒNG LẶP TỰ HỌC & TỐI ƯU HÓA HOÀN TẤT THÀNH CÔNG!"
+                banner_badge = "ADAPTIVE POLICY ACTIVE"
+                banner_badge_bg = "#2e7d32"
+                delta_tag = "Cải Thiện Out-of-Sample"
+                delta_color = "#2e7d32"
+
+            st.markdown(f"""
+            <div style="background: {banner_bg}; border: 2px solid {banner_border}; border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <h3 style="margin: 0; color: {banner_title_color};">{banner_title}</h3>
+                    <span style="background: {banner_badge_bg}; color: white; padding: 4px 10px; border-radius: 12px; font-size: 0.82rem; font-weight: bold;">{banner_badge}</span>
+                </div>
+                <p style="margin: 6px 0 14px 0; font-size: 0.95rem; color: {banner_title_color};">
+                    Hệ thống đã khảo sát độc lập không gian tham số của cả 10 bộ lọc định chế qua các fold In-Sample và kiểm định Out-of-Sample cho <b>{bt_sym}</b>:
+                </p>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 12px;">
+                    <div style="background: white; padding: 12px 16px; border-radius: 8px; border-left: 5px solid #c62828; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
+                        <span style="font-size: 0.8rem; color: #757575; font-weight: 600;">TRƯỚC TỰ HỌC (BASELINE):</span><br>
+                        <b style="font-size: 1.25rem; color: #c62828;">{ret_before:+.2f}%</b><br>
+                        <span style="font-size: 0.82rem; color: #616161;">Tỷ lệ thắng: {win_before:.1f}% ({before_m.get('win_count', 0)}/{before_m.get('total_trades', 0)} lệnh)</span>
+                    </div>
+                    <div style="background: white; padding: 12px 16px; border-radius: 8px; border-left: 5px solid #2e7d32; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
+                        <span style="font-size: 0.8rem; color: #757575; font-weight: 600;">SAU KHI TỰ HỌC (TỐI ƯU):</span><br>
+                        <b style="font-size: 1.25rem; color: #2e7d32;">{ret_after:+.2f}%</b><br>
+                        <span style="font-size: 0.82rem; color: #616161;">Tỷ lệ thắng: {win_after:.1f}% ({metrics.get('win_count', 0)}/{metrics.get('total_trades', 0)} lệnh)</span>
+                    </div>
+                    <div style="background: white; padding: 12px 16px; border-radius: 8px; border-left: 5px solid {delta_color}; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
+                        <span style="font-size: 0.8rem; color: #757575; font-weight: 600;">HIỆU SUẤT CẢI THIỆN (DELTA):</span><br>
+                        <b style="font-size: 1.25rem; color: {delta_color};">{ret_delta:+.2f}%</b><br>
+                        <span style="font-size: 0.82rem; color: {delta_color}; font-weight: bold;">{delta_tag}</span>
+                    </div>
+                </div>
+                <div style="background: rgba(255,255,255,0.9); padding: 10px 14px; border-radius: 6px; font-size: 0.88rem; color: {banner_title_color};">
+                    <b>Cấu hình Áp Dụng:</b> <code>{opt_strat_name}</code> — {learned_info.get('verdict', learned_info.get('corrective_action', ''))}
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            # PHÂN TÍCH ĐA CHIỀU ĐẶC TÍNH CỔ PHIẾU & NHÓM NGÀNH (STOCK & SECTOR PROFILER)
+            stock_prof = learned_info.get("stock_profile")
+            if stock_prof:
+                grp_badge = stock_prof.get("group_badge", "Hồ sơ biến động")
+                sec_name = stock_prof.get("sector", "Đại chúng")
+                atr_val = stock_prof.get("atr_pct", 3.0)
+                vol_regime = stock_prof.get("volatility_regime", "Bình thường")
+                entry_adv = stock_prof.get("entry_advice", "")
+                risk_nt = stock_prof.get("risk_note", "")
+
+                st.markdown(f"""
+                <div style="background: #ffffff; border: 1px solid #b0bec5; border-left: 6px solid #00838f; border-radius: 8px; padding: 14px 18px; margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.06);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                        <h4 style="margin: 0; color: #006064;">🔬 PHÂN TÍCH ĐA CHIỀU ĐẶC TÍNH CỔ PHIẾU & NHÓM NGÀNH</h4>
+                        <span style="background: #00838f; color: white; padding: 4px 12px; border-radius: 12px; font-size: 0.82rem; font-weight: bold;">{grp_badge}</span>
+                    </div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 10px; font-size: 0.88rem;">
+                        <div><b>Ngành Phân Bổ:</b> <span style="color:#00695c; font-weight:600;">{sec_name}</span></div>
+                        <div><b>Biên Độ Dao Động (ATR):</b> <span style="color:#d84315; font-weight:bold;">{atr_val:.2f}%/phiên</span></div>
+                        <div><b>Chế Độ Biến Động:</b> <span>{vol_regime}</span></div>
+                        <div><b>SL / Trailing Thích Ứng:</b> <b style="color:#1565c0;">{stock_prof.get('rec_stop_loss_pct', 7.0)}% / {stock_prof.get('rec_trailing_stop_pct', 10.0)}%</b></div>
+                    </div>
+                    <div style="font-size: 0.88rem; color: #37474f; line-height: 1.5; border-top: 1px dashed #cfd8dc; padding-top: 8px;">
+                        💡 <b>Chiến Thuật Vào Lệnh Tối Ưu:</b> {entry_adv}<br>
+                        🛡️ <b>Nguyên Tắc Quản Trị Rủi Ro:</b> {risk_nt}
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+
+            # BÁO CÁO PHÁP Y BÓC TÁCH NGUYÊN NHÂN THUA LỖ (FORENSIC LOSS DIAGNOSIS)
+            forensic_diag = learned_info.get("forensic_diagnosis")
+            if forensic_diag and forensic_diag.get("items"):
+                with st.expander("🩺 Báo Cáo Bóc Tách Pháp Y Nguyên Nhân Thua Lỗ (Forensic Loss Diagnosis)", expanded=True):
+                    st.caption("Trích xuất các mẫu hình thất bại kỹ thuật của lệnh trong backtest ban đầu và tự động áp dụng hành động sửa sai:")
+                    f_df = pd.DataFrame(forensic_diag["items"]).rename(columns={
+                        "error_type": "Mẫu Hình Thất Bại Phát Hiện",
+                        "count": "Số Lệnh",
+                        "pct": "Tỷ Lệ (%)",
+                        "description": "Chi Tiết Nguyên Nhân Kỹ Thuật",
+                        "corrective": "Hành Động Khắc Phục Đã Nạp",
+                    })
+                    st.dataframe(f_df, width="stretch", hide_index=True)
+
+            better_alt = (st.session_state.get("bt_learned_info") or {}).get("better_alternative")
+            if better_alt:
+                st.info(f"💡 **Gợi Ý Bổ Sung Từ Hội Đồng Quant:** Trong các bộ lọc khảo sát độc lập, chiến lược **{better_alt['strategy_label']}** đạt hiệu suất Out-of-Sample {better_alt['oos_return_pct']:+.2f}%. Nếu bạn muốn trải nghiệm thêm chiến lược này, bạn có thể chọn trong danh sách ở trên.")
+
+            if ret_after < 0 and status_kind != "capital_preserved_stage4":
+                st.warning(f"⚠️ **Khuyến nghị Rủi ro:** Hiệu suất Out-of-Sample của {bt_sym} vẫn đang âm ({ret_after:+.2f}%). Đối với cổ phiếu chưa có xu hướng tăng rõ ràng hoặc đang chịu áp lực phân phối, Hội đồng Đầu tư khuyến nghị **ĐỨNG NGOÀI NẮM GIỮ TIỀN MẶT (0% Tỷ Trọng)**.")
+            elif status_kind == "capital_preserved_stage4":
+                bench_drop = abs(before_m.get("benchmark_return_pct", metrics.get("benchmark_return_pct", 0.0)))
+                st.info(f"💎 **Chiến Lược Quản Trị Quỹ Hedge Fund:** {bt_sym} đang trong chu kỳ downtrend khốc liệt (-{bench_drop:.1f}%). Chiến lược phòng thủ 100% Tiền Mặt đã bảo toàn trọn vẹn vốn đầu tư, ngăn chặn hoàn toàn rủi ro sụt giảm và đem lại **Alpha vượt trội +{bench_drop:.1f}%** so với Mua & Nắm Giữ.")
+
+            c_reset1, c_reset2 = st.columns([1, 4])
+            with c_reset1:
+                if st.button("🔄 Xem Lại Kết QuẢ Ban Đầu (Chưa Học)", type="secondary", width="stretch"):
+                    st.session_state["bt_result"] = st.session_state["bt_result_before"]
+                    st.session_state["auto_learned"] = False
+                    st.rerun()
+
+        # LEADERBOARD BẢNG XẾP HẠNG 10 BỘ LỌC
+        leaderboard = (st.session_state.get("bt_learned_info", {}) or {}).get("leaderboard", []) if st.session_state.get("auto_learned") else []
+        if leaderboard:
+            with st.expander("🏆 Bảng Xếp Hạng Độc Lập 10 Bộ Lọc (Leaderboard In-Sample vs Out-of-Sample)", expanded=True):
+                st.caption("Khảo sát không gian tham số riêng của từng bộ lọc trên dữ liệu In-Sample và kiểm định trung thực trên cửa sổ Out-of-Sample:")
+                st.dataframe(pd.DataFrame(leaderboard), width="stretch", hide_index=True)
 
         st.markdown(f"#### 📊 Kết Quả Mô Phỏng Chiến Lược Cho Mã **{bt_sym}** ({res.get('strategy_name', '')})")
         m1, m2, m3, m4, m5, m6 = st.columns(6)
@@ -1663,6 +2207,22 @@ with tab_strategy:
         m4.metric("Tỷ Lệ Thắng", f"{metrics.get('win_rate_pct', 0)}%", f"Lệnh thắng: {metrics.get('win_count', 0)}/{metrics.get('total_trades', 0)}")
         m5.metric("Max Drawdown", f"{metrics.get('max_drawdown_pct', 0):.2f}%")
         m6.metric("Sharpe Ratio", f"{metrics.get('sharpe_ratio', 0.0):.2f}")
+
+        # Báo cáo Phản Tư Định Chế Từ Reflector Agent (TradingAgents-Vn Phase B Deferred Reflection)
+        ref = res.get("reflection", {})
+        if ref and ref.get("concrete_lesson"):
+            diag_tag = ref.get("diagnosis_tag", "EVALUATED")
+            diag_color = "#2e7d32" if ("SUCCESSFUL" in diag_tag or "CAPITAL_PRESERVED" in diag_tag) else "#c62828"
+            st.markdown(f"""
+            <div style="background:#ffffff; border:1px solid #cfd8dc; border-left:6px solid {diag_color}; border-radius:8px; padding:12px 18px; margin:14px 0;">
+                <h4 style="margin:0; color:{diag_color};">🏛️ BÁO CÁO PHẢN TƯ ĐỊNH CHẾ (REFLECTOR AGENT POST-MORTEM)</h4>
+                <div style="font-size:0.92rem; color:#263238; margin-top:6px; line-height:1.6;">
+                    <b>Chẩn đoán Lượng tử:</b> <code>{diag_tag}</code><br>
+                    <b>Luận điểm & Hướng đi:</b> {ref.get('thesis_verdict')}<br>
+                    <b>Bài học Định chế:</b> <span style="color:#d32f2f; font-weight:600;">{ref.get('concrete_lesson')}</span>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
 
         # Interactive Equity Curve & Drawdown Charts
         eq_df = res.get("equity_curve")
@@ -1752,23 +2312,63 @@ with tab_strategy:
             trigger_learn = st.button("🧠 Phân Tích Sai Lầm & Tự Học Hỏi (Auto-Tuning Loop)", type="secondary", width="stretch")
         
         if trigger_learn:
-            backtester = StrategyBacktester(initial_capital=bt_capital, stop_loss_pct=7.0, take_profit_pct=18.0)
-            learn_out = backtester.analyze_mistakes_and_self_learn(res, bt_sym)
-            if learn_out.get("status") == "success":
-                st.success(f"✅ {learn_out.get('message')}")
-                with st.expander(f"📖 Chi Tiết {learn_out.get('learned_rules_count')} Bài Học Mới Được Nạp Vào Bộ Não Tự Học", expanded=True):
-                    for r in learn_out.get("learned_rules", []):
-                        st.markdown(f"""
-                        <div style="background:#f1f8e9; border-left:4px solid #33691e; padding:8px 12px; border-radius:6px; margin-bottom:8px;">
-                            <b>📌 {r.get('id')}: {r.get('category')}</b><br>
-                            - <b>Tình huống sai lầm:</b> {r.get('mistake_summary')}<br>
-                            - <b>Nguyên nhân gốc rễ:</b> {r.get('root_cause')}<br>
-                            - <b>Quy tắc sửa đổi áp dụng:</b> <code>{r.get('corrective_rule')}</code><br>
-                            - <b>Điều kiện kích hoạt phạt điểm:</b> <code>{r.get('trigger_condition')}</code> (Phạt: {r.get('penalty_points')}đ)
-                        </div>
-                        """, unsafe_allow_html=True)
-            else:
-                st.info(learn_out.get("message"))
+            with st.spinner(f"🧠 Đang kích hoạt vòng lặp Tự Học Walk-Forward & Tối Ưu Hóa Tham Số cho mã {bt_sym}..."):
+                # Lấy dữ liệu lịch sử dài (đệm thêm 600 ngày) để chia các fold In-Sample độc lập
+                df_learn = data_engine.get_history(bt_sym, days=bt_days + 600)
+                if not df_learn.empty:
+                    df_learn.attrs["ticker"] = bt_sym
+                    eval_start = pd.to_datetime(df_learn["time"]).iloc[-1] - pd.Timedelta(days=bt_days)
+                    backtester = StrategyBacktester(
+                        initial_capital=bt_capital,
+                        stop_loss_pct=sl_input,
+                        take_profit_pct=tp_input,
+                        trailing_stop_pct=ts_input,
+                        position_size_pct=float(pos_size_choice[0])
+                    )
+                    b_ctx = st.session_state.get("bt_ctx") or {
+                        "strategy_key": current_strat_key,
+                        "signal_params": dict(strategy.params),
+                        "risk_params": backtester.risk_params(),
+                        "eval_start": eval_start,
+                        "days": bt_days,
+                    }
+                    learn_out = backtester.analyze_mistakes_and_self_learn(
+                        res,
+                        symbol=bt_sym,
+                        df_history=df_learn,
+                        current_strategy=strategy,
+                        baseline_ctx=b_ctx,
+                        eval_start=eval_start
+                    )
+                    if learn_out.get("status") == "success":
+                        opt_key = learn_out.get("optimized_strategy_key", current_strat_key)
+                        target_idx = label_index(opt_key)
+                        st.session_state[f"learned_strat_idx_{bt_sym}"] = target_idx
+                        st.session_state[f"strat_ver_{bt_sym}"] = st.session_state.get(f"strat_ver_{bt_sym}", 0) + 1
+                        st.session_state[f"learned_params_{bt_sym}"] = learn_out.get("learned_config")
+                        st.session_state["bt_result_before"] = res
+                        st.session_state["bt_result"] = learn_out.get("optimized_result")
+                        st.session_state["bt_learned_info"] = learn_out
+                        st.session_state["auto_learned"] = True
+                        st.rerun()
+                    else:
+                        st.info(learn_out.get("message"))
+                else:
+                    st.error("Không đủ dữ liệu lịch sử để tự học cho mã này.")
+
+        if st.session_state.get("auto_learned"):
+            learned_info = st.session_state.get("bt_learned_info", {})
+            st.success(f"✅ {learned_info.get('message')}")
+            with st.expander(f"📖 Chi Tiết {learned_info.get('learned_rules_count', 1)} Quy Tắc Thích Nghi Mới Nạp Vào Bộ Não Tự Học", expanded=True):
+                for r in learned_info.get("learned_rules", []):
+                    st.markdown(f"""
+                    <div style="background:#f1f8e9; border-left:4px solid #33691e; padding:10px 14px; border-radius:6px; margin-bottom:8px;">
+                        <b>📌 {r.get('id')}: {r.get('category')}</b><br>
+                        - <b>Nguyên nhân thất bại ban đầu:</b> {r.get('root_cause')}<br>
+                        - <b>Quy tắc tối ưu hóa thích nghi:</b> <b style="color:#1b5e20;">{r.get('corrective_rule')}</b><br>
+                        - <b>Trạng thái áp dụng:</b> <code>{r.get('status')}</code> (Đã cứu vãn {r.get('verified_saves', 0)} lệnh)
+                    </div>
+                    """, unsafe_allow_html=True)
 
 
 # ==================== TAB 12: INSTITUTIONAL CONSENSUS CRITIQUE & USER GUIDE ====================

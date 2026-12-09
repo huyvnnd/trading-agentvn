@@ -8,16 +8,25 @@ Chủ tịch Hội đồng Đầu tư - Thẩm định cuối cùng sau phiên h
 """
 
 import os
+import time
 import json
 from datetime import datetime
 from trading_agent.debate_engine import DebateEngine
 from trading_agent.self_learning_engine import SelfLearningEngine
+from trading_agent.finhay_bridge import FinhayBridge
+from trading_agent.risk_kernel import RiskKernel, TradeIntent
+from trading_agent.committee_ledger import append_minutes, load_scorecard, weighted_persona_tally
 
 
 class CIOAgent:
+    _audit_cache = {}      # symbol -> (timestamp, audit_dict)
+    _decision_cache = {}   # symbol -> (timestamp, decision_dict)
+
     def __init__(self, debate_engine: DebateEngine = None, self_learning: SelfLearningEngine = None):
         self.debate_engine = debate_engine or DebateEngine()
         self.self_learning = self_learning or SelfLearningEngine()
+        self.finhay = FinhayBridge()
+        self.risk_kernel = RiskKernel()
         self.memory_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "reflection_memory.json"))
 
     def cross_audit_departmental_consensus(self, symbol: str, meeting: dict = None) -> dict:
@@ -29,6 +38,13 @@ class CIOAgent:
         4. Hội Đồng 9 Đại Kiện Tướng Đầu Tư Thế Giới (Legendary Personas Council)
         5. Tổng Hợp & Phán Quyết Rà Soát Chéo CIO (CIO Synthesis Verdict)
         """
+        now_ts = time.time()
+        sym = symbol.strip().upper()
+        if meeting is None and sym in CIOAgent._audit_cache:
+            ts, res = CIOAgent._audit_cache[sym]
+            if now_ts - ts < 600:
+                return res.copy()
+
         if meeting is None:
             meeting = self.debate_engine.conduct_committee_meeting(symbol)
 
@@ -148,7 +164,7 @@ class CIOAgent:
             if not council_passed: fails.append(f"Hội đồng 9 Kiện tướng bất đồng ({bear_count} Bearish)")
             summary = f"Chưa đạt đồng thuận liên phòng ban: {', '.join(fails)}. Bắt buộc đứng ngoài 100% tiền mặt theo dõi."
 
-        return {
+        audit_res = {
             "symbol": symbol,
             "is_buy_approved": all_passed,
             "target_tier": target_tier,
@@ -162,8 +178,17 @@ class CIOAgent:
                 "personas_council": {"passed": council_passed, "title": "🌟 Hội Đồng 9 Đại Kiện Tướng", "detail": council_detail},
             }
         }
+        CIOAgent._audit_cache[sym] = (now_ts, audit_res)
+        return audit_res
 
     def evaluate_and_decide(self, symbol: str) -> dict:
+        now_ts = time.time()
+        sym = symbol.strip().upper()
+        if sym in CIOAgent._decision_cache:
+            ts, cached_dec = CIOAgent._decision_cache[sym]
+            if now_ts - ts < 600:
+                return cached_dec.copy()
+
         meeting = self.debate_engine.conduct_committee_meeting(symbol)
 
         macro = meeting["macro_report"]
@@ -182,6 +207,10 @@ class CIOAgent:
 
         bull_count = sum(1 for p in personas if "BULLISH" in p.get("signal", ""))
         bear_count = sum(1 for p in personas if "BEARISH" in p.get("signal", ""))
+        scorecard = load_scorecard()
+        weighted_tally = weighted_persona_tally(personas, scorecard)
+        bull_w = weighted_tally["bull_weighted"]
+        bear_w = weighted_tally["bear_weighted"]
         canslim_score = canslim.get("canslim_score", 50)
         mos_pct = fund.get("margin_of_safety_pct", 0.0)
         iv = fund.get("intrinsic_value", 0.0)
@@ -307,7 +336,7 @@ class CIOAgent:
             tranches = []
 
         # 4. KIỂM TRA BẤT ĐỒNG Ý KIẾN HỘI ĐỒNG & BẪY ĐỊNH GIÁ CAO (PERSONAS MAJORITY BEARISH & NEGATIVE MOS)
-        elif bear_count >= 4 or (bear_count > bull_count and mos_pct < 0):
+        elif bear_count >= 4 or bear_w >= 2.0 or (bear_count > bull_count and mos_pct < 0) or (bear_w > bull_w and mos_pct < 0):
             final_decision = "TẠM DỪNG GIẢI NGÂN / THEO DÕI QUAN SÁT (HỘI ĐỒNG BẤT ĐỒNG & ĐỊNH GIÁ CAO) 🟡"
             decision_color = "#ffa726"
             conviction_score = 4
@@ -338,7 +367,7 @@ class CIOAgent:
             )
             tranches = []
 
-        elif (tech.get("total_structure_score", 0) >= 5 or sepa.get("sepa_score", 0) >= 6) and fund.get("fundamental_score", 0) >= 2 and mos_pct >= -15.0 and tech.get("market_stage") == 2 and bull_count >= 3 and bear_count <= 2:
+        elif (tech.get("total_structure_score", 0) >= 5 or sepa.get("sepa_score", 0) >= 6) and sepa.get("sepa_score", 0) >= 5 and rs_info.get("rs_rating", 50) >= 65 and fund.get("fundamental_score", 0) >= 2 and mos_pct >= -15.0 and tech.get("market_stage") == 2 and bull_count >= 3 and bear_count <= 2 and bear_w < 2.0 and bull_w > bear_w:
             final_decision = "PHÊ DUYỆT ĐẦU TƯ MẠNH (HIGH CONVICTION STAGE 2) 🚀"
             decision_color = "#00c853"
             conviction_score = min(10, 7 + (1 if sepa.get("sepa_score", 0) >= 7 else 0) + (1 if bull_count >= 5 else 0) + (1 if mos_pct >= 10 else 0))
@@ -357,7 +386,7 @@ class CIOAgent:
                 f"Kỷ luật Bảo vệ vốn: Đặt Stop Loss cứng tại {trade_p.get('structural_stop_loss', 0):,.0f} đ ({trade_p.get('stop_loss_pct', -7):+.1f}%). Chốt lời TP1 tại {trade_p.get('take_profit_target_1', 0):,.0f} đ (+{trade_p.get('target_1_pct', 15):.1f}%)."
             ]
 
-        elif tech.get("market_stage") == 2 and tech.get("is_safe_entry") and bull_count >= 1 and bear_count <= 2 and mos_pct >= -25.0:
+        elif tech.get("market_stage") == 2 and sepa.get("sepa_score", 0) >= 5 and rs_info.get("rs_rating", 50) >= 65 and tech.get("is_safe_entry") and bull_count >= 1 and bear_count <= 2 and bear_w < 2.0 and bull_w >= bear_w and mos_pct >= -25.0:
             final_decision = "PHÊ DUYỆT MUA THĂM DÒ NỀN GIÁ (PROBATIONARY BUY) 🟢"
             decision_color = "#66bb6a"
             conviction_score = 6
@@ -385,8 +414,81 @@ class CIOAgent:
             )
             tranches = []
 
+        # Tích hợp Finhay Báo cáo Khuyến nghị CTCK & Thẩm định Risk Kernel
+        finhay_reports = self.finhay.get_recommendation_reports(symbol)
+        curr_p = float(tech.get("current_price", 10000))
+        portfolio_state = self.finhay.get_portfolio_summary()
+        portfolio_state["holdings"] = self.finhay.get_stock_holdings()
+        session_info = self.finhay.check_market_session("HOSE")
+        corp_rights = self.finhay.get_corporate_rights()
+
+        market_state = {
+            "ref_price": curr_p,
+            "exchange": "HOSE",
+            "session_info": session_info,
+            "corporate_rights": corp_rights
+        }
+
+        trade_intent = TradeIntent(
+            symbol=symbol,
+            side="BUY" if allocation_pct > 0 else "WATCH",
+            quantity=lot100_shares if allocation_pct > 0 else 0,
+            price=curr_p,
+            order_type="LO",
+            market_stage=tech.get("market_stage", 1),
+            rs_rating=tech.get("rs_info", {}).get("rs_rating", 50),
+            sepa_score=sepa.get("sepa_score", 0),
+            reason=final_decision,
+            stop_loss_price=trade_p.get("structural_stop_loss"),
+            target_price=trade_p.get("take_profit_target_1")
+        )
+
+        execution_ticket = self.risk_kernel.audit_trade_intent(trade_intent, portfolio_state, market_state) if allocation_pct > 0 else None
+
+        # Single-gate rule: CIO approval is not executable unless RiskKernel signed the ticket.
+        if allocation_pct > 0 and (execution_ticket is None or not execution_ticket.approved):
+            _reasons = "; ".join(execution_ticket.rejection_reasons) if execution_ticket else "RiskKernel không phát hành vé"
+            final_decision = "HỘI ĐỒNG ĐỀ XUẤT MUA NHƯNG BỊ RISK KERNEL PHỦ QUYẾT (CHƯA ĐƯỢC PHÉP THỰC THI) ⛔"
+            decision_color = "#d50000"
+            conviction_score = 0
+            allocation_pct = 0
+            lot100_shares = 0
+            tranches = []
+            action_plan = (
+                f"CIO đã thông qua về mặt hội đồng nhưng RiskKernel (cổng duy nhất) từ chối ký vé thực thi: {_reasons}. "
+                f"Mã được chuyển về Watchlist 0% NAV; chỉ tái trình khi mọi bất biến đạt chuẩn."
+            )
+
+        # Phase 2: mandatory dissent + immutable minutes (hash-chained, append-only).
+        dissent_log = []
+        if bear_w >= 2.0 or bear_count >= 4:
+            dissent_log.append({"party": "BEAR_CAMP", "weighted_bear": bear_w, "bear_count": bear_count,
+                                "note": "Phe Bear đạt ngưỡng phản đối trọng yếu; ý kiến bảo lưu được ghi vào biên bản."})
+        for _dept, _info in (cross_audit.get("departments", {}) or {}).items():
+            if not _info.get("passed", True):
+                dissent_log.append({"party": _dept, "note": str(_info.get("detail", ""))[:300]})
+        minutes_hash = None
+        try:
+            minutes_hash = append_minutes({
+                "symbol": symbol, "meeting_time": meeting.get("meeting_time"),
+                "pre_read_hash": meeting.get("pre_read_hash"),
+                "final_decision": final_decision, "allocation_pct": allocation_pct,
+                "conviction_score": conviction_score,
+                "weighted_tally": {k: weighted_tally[k] for k in ("bull_weighted", "bear_weighted", "bull_count", "bear_count", "bull_share", "bear_share")},
+                "cross_examination_top_weaknesses": meeting.get("cross_examination", {}).get("top_weaknesses", []),
+                "dissent_log": dissent_log,
+                "ticket_status": execution_ticket.status if execution_ticket else None,
+                "ticket_id": execution_ticket.ticket_id if execution_ticket else None,
+            })
+        except Exception:
+            minutes_hash = None
+
         result = {
             "symbol": symbol,
+            "weighted_tally": weighted_tally,
+            "dissent_log": dissent_log,
+            "minutes_hash": minutes_hash,
+            "pre_read_hash": meeting.get("pre_read_hash"),
             "final_decision": final_decision,
             "decision_color": decision_color,
             "conviction_score": conviction_score,
@@ -397,10 +499,14 @@ class CIOAgent:
             "trade_plan": trade_p,
             "self_learning_audit": sl_audit,
             "cross_audit": cross_audit,
-            "meeting": meeting
+            "meeting": meeting,
+            "finhay_reports": finhay_reports,
+            "execution_ticket": execution_ticket,
+            "risk_kernel_invariants": execution_ticket.invariants_checked if execution_ticket else []
         }
 
         self._record_reflection_memory(result)
+        CIOAgent._decision_cache[sym] = (now_ts, result)
         return result
 
     def _record_reflection_memory(self, decision_res: dict):

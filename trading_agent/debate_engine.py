@@ -15,6 +15,7 @@ from trading_agent.technical_structure_agent import TechnicalStructureAgent
 from trading_agent.sentiment_agent import SentimentAgent
 from trading_agent.risk_agent import RiskAgent
 from trading_agent.quant_engine import QuantEngine
+from trading_agent.committee_ledger import assign_evidence_ids, canonical_hash
 
 
 class DebateEngine:
@@ -184,6 +185,51 @@ class DebateEngine:
             )
         })
 
+        # --- PHASE 2: Evidence-grounded cross-examination (2 rounds) ---
+        evidence = assign_evidence_ids({
+            "macro": macro_report, "fundamental": fund_report, "technical": tech_report,
+            "sentiment": sentiment_report, "risk": risk_report,
+        })
+        pre_read_hash = canonical_hash({
+            "symbol": symbol,
+            "macro": {k: macro_report.get(k) for k in ("regime", "macro_score")},
+            "fundamental": {k: fund_report.get(k) for k in ("fundamental_score", "intrinsic_value", "margin_of_safety_pct", "health_status")},
+            "technical": {k: tech_report.get(k) for k in ("market_stage", "stage_name", "is_downtrend")},
+            "risk": {k: risk_report.get(k) for k in ("risk_level", "risk_score")},
+        })
+
+        def _ev(desk, field):
+            for eid, rec in evidence.items():
+                if rec["desk"] == desk and rec["field"] == field:
+                    return eid
+            return next(iter(evidence), "E001")
+
+        bull_args_struct = []
+        for i, claim in enumerate(bull_args[:4], start=1):
+            bull_args_struct.append({
+                "id": f"B{i}", "side": "BULL", "round": 1, "claim": str(claim),
+                "evidence_refs": [_ev("fundamental", "positives") if i == 1 else _ev("technical", "market_stage")],
+                "confidence": 0.6,
+                "falsifier": "Số liệu ở evidence_ref bị đảo ngược trong phiên kế tiếp (giá gãy POC/MA50 hoặc MoS âm sâu hơn).",
+            })
+        bear_args_struct = []
+        for i, claim in enumerate(bear_args[:4], start=1):
+            attacks = [bull_args_struct[0]["id"]] if bull_args_struct else []
+            bear_args_struct.append({
+                "id": f"S{i}", "side": "BEAR", "round": 2, "claim": str(claim),
+                "evidence_refs": [_ev("risk", "critical_warnings")],
+                "attacks": attacks, "confidence": 0.65,
+                "falsifier": "Cảnh báo rủi ro được gỡ bỏ bởi dữ liệu mới cùng evidence_ref.",
+            })
+        bull_rebuttal = [{
+            "id": "B-R1", "side": "BULL", "round": 2,
+            "claim": "Luận điểm tăng giá chỉ còn hiệu lực khi Bear không chỉ ra được evidence đảo ngược ngưỡng Stage/SEPA/MoS; ngược lại tự động rút về Watchlist.",
+            "evidence_refs": [_ev("technical", "sepa_vcp"), _ev("fundamental", "margin_of_safety_pct")],
+            "attacks": [a["id"] for a in bear_args_struct[:1]], "confidence": 0.55,
+            "falsifier": "Stage != 2 hoặc SEPA < 5 hoặc MoS <= -25%.",
+        }]
+        top_weaknesses = [a["claim"] for a in bear_args_struct[:2]] or ["Chưa phát hiện điểm yếu trọng yếu từ dữ liệu hiện tại."]
+
         return {
             "symbol": symbol,
             "meeting_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -194,5 +240,13 @@ class DebateEngine:
             "risk_report": risk_report,
             "canslim_report": canslim_report,
             "personas_council": personas_council,
-            "dialogue": dialogue
+            "dialogue": dialogue,
+            "evidence": evidence,
+            "pre_read_hash": pre_read_hash,
+            "cross_examination": {
+                "round1_bull": bull_args_struct,
+                "round2_bear": bear_args_struct,
+                "round2_bull_rebuttal": bull_rebuttal,
+                "top_weaknesses": top_weaknesses,
+            },
         }
