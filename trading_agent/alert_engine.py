@@ -121,6 +121,13 @@ class AlertEngine:
                 json.dump({"alerts": self.price_alerts, "triggered": self.triggered_alerts},
                           f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.data_file)
+            try:
+                from trading_agent.storage import mirror_alerts, mirror_enabled
+                _db = mirror_enabled()
+                if _db:
+                    mirror_alerts(_db, self.price_alerts, self.triggered_alerts)
+            except Exception:
+                pass
         except Exception as e:
             print(f"[AlertEngine] Error saving alerts: {e}")
 

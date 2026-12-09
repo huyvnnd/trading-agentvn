@@ -46,6 +46,14 @@ class PortfolioManager:
                     "transactions": self.transactions,
                     "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 }, f, ensure_ascii=False, indent=2)
+            try:
+                from trading_agent.storage import mirror_enabled, mirror_portfolio
+                _db = mirror_enabled()
+                if _db:
+                    mirror_portfolio(_db, {"cash": self.cash, "holdings": self.holdings,
+                                            "transactions": self.transactions})
+            except Exception:
+                pass
         except Exception as e:
             print(f"[Portfolio] Error saving portfolio: {e}")
 

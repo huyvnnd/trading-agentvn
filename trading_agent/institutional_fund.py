@@ -55,9 +55,14 @@ class InstitutionalFundManager:
         self._cached_feats = None
         self._cached_regime = None
         self._cached_calendar = None
+        self._universe_listed_by = None
 
-    def refresh_universe(self, days: int = 1500):
-        """Nạp và chuẩn hoá toàn bộ dữ liệu universe tổ chức."""
+    def refresh_universe(self, days: int = 1500, listed_by: str = None):
+        """Nạp và chuẩn hoá toàn bộ dữ liệu universe tổ chức.
+
+        `listed_by` (point-in-time): loại mã có phiên đầu sau ngày đó —
+        dùng cho backtest lịch sử để tránh survivorship bias.
+        """
         symbols = INSTITUTIONAL_LIQUID_UNIVERSE
         data = {}
         for s in symbols:
@@ -65,7 +70,8 @@ class InstitutionalFundManager:
             if df is not None and len(df) > 250:
                 data[s] = df
         vni = self.de.get_history("VNINDEX", days=days)
-        feats, calendar = prepare_universe(data)
+        feats, calendar = prepare_universe(data, listed_by=listed_by)
+        self._universe_listed_by = listed_by
         regime = build_regime(feats, calendar, vni, breadth_min=self.config.breadth_min_a)
         self._cached_universe_data = data
         self._cached_vni = vni
@@ -187,9 +193,13 @@ class InstitutionalFundManager:
         return df_screen
 
     def run_fund_backtest(self, start_date: str = "2023-09-05") -> dict:
-        """Chạy backtest toàn quỹ qua các năm với bộ thông số tối ưu."""
-        if self._cached_feats is None:
-            self.refresh_universe()
+        """Chạy backtest toàn quỹ qua các năm với bộ thông số tối ưu.
+
+        Universe được lọc point-in-time theo start_date (listed_by) để
+        backtest lịch sử không dùng mã chưa niêm yết tại thời điểm đó.
+        """
+        if self._cached_feats is None or self._universe_listed_by != start_date:
+            self.refresh_universe(listed_by=start_date)
         feats = self._cached_feats
         regime = self._cached_regime
         cal = self._cached_calendar

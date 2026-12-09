@@ -130,6 +130,13 @@ def append_minutes(minutes: dict, path: str = MINUTES_PATH) -> str:
     record["minutes_hash"] = canonical_hash(record)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    try:
+        from trading_agent.storage import mirror_enabled, mirror_minutes
+        _db = mirror_enabled()
+        if _db:
+            mirror_minutes(_db, [record])
+    except Exception:
+        pass
     return record["minutes_hash"]
 
 

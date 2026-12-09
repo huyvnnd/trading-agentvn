@@ -101,12 +101,28 @@ def prepare_features(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def prepare_universe(data: Dict[str, pd.DataFrame]) -> Tuple[Dict[str, pd.DataFrame], pd.DatetimeIndex]:
+def prepare_universe(data: Dict[str, pd.DataFrame], asof: str = None, listed_by: str = None) -> Tuple[Dict[str, pd.DataFrame], pd.DatetimeIndex]:
+    """Build feature frames; with `asof`, only symbols already listed by then
+    (point-in-time universe guard against survivorship/look-ahead bias).
+    `listed_by` excludes symbols first traded after that date WITHOUT
+    truncating the rest of the history."""
     feats: Dict[str, pd.DataFrame] = {}
     all_idx = []
+    asof_ts = pd.Timestamp(asof) if asof else None
+    listed_by_ts = pd.Timestamp(listed_by) if listed_by else None
     for sym, df in data.items():
         if df is None or len(df) < 60:
             continue
+        if listed_by_ts is not None and "time" in df.columns:
+            if pd.to_datetime(df["time"]).min() > listed_by_ts:
+                continue
+        if asof_ts is not None:
+            _t = pd.to_datetime(df["time"]) if "time" in df.columns else pd.DataFrame(index=df.index)
+            if len(_t) and _t.min() > asof_ts:
+                continue
+            df = df.loc[pd.to_datetime(df["time"]) <= asof_ts] if "time" in df.columns else df
+            if len(df) < 60:
+                continue
         try:
             f = prepare_features(df)
         except Exception:
